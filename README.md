@@ -10,6 +10,7 @@
 Windows 11 x64 和 Ubuntu 22.04 都做过实机验证。这是 [qq-bridge](https://github.com/Derpyu520/qq-bridge) 的衍生项目，致谢放在最后。
 
 跟着 B 站视频能配好大部分功能（视频来自上游）：https://www.bilibili.com/video/BV1ss8R6zERG/
+1.2.0更新讲解:https://www.bilibili.com/video/BV1PKkszeEDX
 
 用得着的话，点个 star。
 QQ交流群：1134618762
