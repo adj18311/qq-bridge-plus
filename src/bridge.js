@@ -16614,7 +16614,34 @@ async function main() {
   }
 
   // 实际的 DSH prompt 投递（不再直接对外暴露，统一走 promptQueues 串行队列）。
+  /**
+   * 把字符串里的孤立代理项（lone surrogate）替换成 U+FFFD。
+   * 为什么需要：上游消息里 emoji 被任意 `.slice(n)` 切断时会留下半个代理项（如 \ud83d），
+   * 这种字符串 JSON.stringify 后变成残缺的 \ud83d 转义，deepseek 等通道解析请求体时
+   * 会报 "unexpected end of hex escape" 直接 400，整轮对话卡死。
+   * 2026-12-02 实锤：session-380f2bc5 因 QQ 消息「@咸鱼 <半个emoji>；」卡了 17 轮。
+   * 在投递入口统一兜一道，避免逐个 slice 点去打补丁（几十处，容易漏）。
+   */
+  function stripLoneSurrogates(input) {
+    const s = String(input ?? '');
+    let out = '';
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff) {
+        const next = s.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) { out += s[i] + s[i + 1]; i++; continue; }
+        out += '\uFFFD';
+        continue;
+      }
+      if (c >= 0xdc00 && c <= 0xdfff) { out += '\uFFFD'; continue; }
+      out += s[i];
+    }
+    return out;
+  }
+
   async function deliverPromptNow(key, promptText, opts = {}) {
+    // 统一清洗孤立代理项（见 stripLoneSurrogates 注释），防止半个 emoji 撑爆请求体。
+    if (typeof promptText === 'string') promptText = stripLoneSurrogates(promptText);
     if (!isSessionAllowedInCurrentMode(key)) throw new Error(`当前模式不允许会话 ${key}`);
     // Recheck queued wakes at dispatch time: no model call while paused/disabled
     // and no reserved2 prompt leaking into an ordinary chat after a mode switch.
