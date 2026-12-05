@@ -14,7 +14,7 @@ Windows 11 x64 和 Ubuntu 22.04 都做过实机验证。这是 [qq-bridge](https
 
 用得着的话，点个 star。
 QQ交流群：1134618762
-DPH-CLAIM-81411e7bc19cc04a00be0d909c71a9f3
+
 
 ## 这是什么
 
