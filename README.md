@@ -128,6 +128,8 @@ Windows 那套下面先讲，Linux 单独一节放在后面。
 
 ## Linux：装法
 
+先从 [v1.2.0 发布页](https://github.com/adj18311/qq-bridge-plus/releases/tag/v1.2.0) 的 Assets 下载 `qq-bridge-plus1.2.0-Linux-dshweb.zip`（不是 Source code），解压后在包内执行下面的命令。
+
 另外做了一份 Linux 部署包：DSH Web + NapCat Docker，把桥接放在服务器上跑，不需要 Windows 桌面版。
 
 实测环境（2026-11-22）：
