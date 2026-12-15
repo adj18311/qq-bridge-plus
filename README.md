@@ -8,6 +8,8 @@
 把一个已登录的 QQ 号接到 DeepSeek Harness（下称 DSH）上，让智能体用这个号在群聊和私聊里说话。
 
 这是 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge) 的衍生项目。只想让它陪你聊天，配好 QQ、DSH 和白名单就能用。想让它看动图、逛贴吧、写日记，再打开对应的模块。
+## QQ交流群:1134618762
+## 小黑盒账号:菜王0
 
 ## 下载 v1.2.1
 
