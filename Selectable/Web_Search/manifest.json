@@ -1,0 +1,30 @@
+{
+  "id": "web-search",
+  "displayName": "网页搜索与抓取",
+  "requires": [],
+  "requiresBase": [],
+  "optional": [],
+  "mcpServer": "web-search-safe",
+  "mcpTools": [
+    "web_search",
+    "web_fetch"
+  ],
+  "promptHeadings": [
+    "【网页搜索与抓取：QQ 群聊模式】",
+    "【网页搜索与抓取：二代仿真模式】"
+  ],
+  "promptFragments": [
+    {
+      "path": "prompt/qq-chat.yml",
+      "presets": [
+        "qq-chat"
+      ]
+    },
+    {
+      "path": "prompt/qq-chat-v2.yml",
+      "presets": [
+        "qq-chat-v2"
+      ]
+    }
+  ]
+}

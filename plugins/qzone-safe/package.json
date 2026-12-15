@@ -7,10 +7,10 @@
   "main": "./index.mjs",
   "license": "UNLICENSED",
   "engines": {
-    "dsh": ">=0.2.2-0 <0.3.0"
+    "dsh": ">=0.2.2-0 <0.3.0 || 0.3.0-rc.2"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": ">=0.2.2-0 <0.3.0"
+    "@deepseek-ai/dsh-tools": ">=0.2.2-0 <0.3.0 || 0.3.0-rc.2"
   },
   "devDependencies": {
     "@deepseek-ai/dsh-tools": "^0.2.2-rc.3"

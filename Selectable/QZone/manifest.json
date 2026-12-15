@@ -1,0 +1,9 @@
+{
+  "id": "qzone",
+  "displayName": "QQ 空间控制台",
+  "version": "0.1.0",
+  "description": "QZone 控制台 gateway、专用 admin/auth handlers 与 OneBot 转发路由；共享策略与存储由基础层注入。",
+  "requires": [],
+  "optional": [],
+  "requiresBase": ["http", "qzone-runtime", "state-dir", "logger"]
+}

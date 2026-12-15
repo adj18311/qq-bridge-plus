@@ -1,16 +1,35 @@
 {
   "dsh": {
     "baseUrl": "http://127.0.0.1:3080",
-    "provider": "deepseek-official",
-    "model": "deepseek-flash",
+    "provider": "opendesign",
+    "model": "deepseek-v4.1-flash",
     "reasoningEffort": "max",
     "authToken": "",
     "authHeader": "authorization",
     "authPrefix": "Bearer",
-    "allowRemote": false
+    "allowRemote": false,
+    "autoDiscoverDesktop": false
+  },
+  "webFetch": {
+    "_comment": "web_fetch 抓取网页时的地址校验开关。allowFakeIp=false（默认）：把 fake-ip 占位段判为内网直接拒绝——如果你的机器开了 Clash/mihomo 的 TUN 或 fake-ip 模式，DNS 会把任何域名解析到 198.18.x.x（IPv4）和 2001:2::x（IPv6）这些占位段，此时 web_fetch 会对所有站点不可用；把它设为 true 即可放行这两个占位段（198.18.0.0/15 与 2001:2::/48）。⚠️ 注意：本机解析结果里的真实内网（127/10/172.16/192.168/169.254/::1/fc00::/7/fe80::/10 等）仍然一律拒绝，开关对它们无效；但代理若依据 fake-IP 映射或自己的规则二次解析并转发到内网，那一层不在本模块覆盖范围——打开它等于信任本机代理的映射与转发行为。",
+    "allowFakeIp": false
+  },
+  "webSearch": {
+    "_comment": "联网搜索（MCP web_search）走哪条路。auto（默认）= 先试 DeepSeek 原生搜索，失败回退 Bing；deepseek = 只用 DeepSeek（失败就报错，不回退）；bing = 强制走 Bing。选 DeepSeek 时，搜索词只发给 DeepSeek（本来就在处理这段对话的同一家），不再发给 Bing。凭据解析顺序：apiKey → 环境变量 apiKeyEnv → $DSH_HOME/.credentials.yaml 的 refs.<apiKeyEnv>；都没有时 auto 会直接回退 Bing（不会发无凭据请求）。",
+    "provider": "auto",
+    "apiKey": "",
+    "apiKeyEnv": "DEEPSEEK_API_KEY",
+    "baseURL": "",
+    "model": "deepseek-v4-flash",
+    "maxUses": 5,
+    "maxTokens": 4096,
+    "maxResults": 8,
+    "timeoutMs": 35000
   },
   "role": {
-    "maxInjectChars": 6000
+    "maxInjectChars": 6000,
+    "injectEveryNWakes": 4,
+    "injectDedupeWindowMs": 8000
   },
   "snowluma": {
     "wsUrl": "ws://127.0.0.1:3001",
@@ -66,7 +85,7 @@
     "injectMax": 8,
     "learnerPreset": "qq-chat",
     "workspaceTitle": "QQ 黑话学习",
-    "autoResearch": true
+    "autoResearch": false
   },
   "social": {
     "enabled": true,
@@ -85,7 +104,7 @@
     "activeCheckMaxMs": 30000,
     "idleWindowMs": 360000,
     "idleRetryProbability": 0.4,
-    "proactiveEnabled": true,
+    "proactiveEnabled": false,
     "proactiveIdleThresholdMs": 1800000,
     "proactiveCheckMinMs": 2700000,
     "proactiveCheckMaxMs": 5400000,
@@ -231,7 +250,7 @@
       "autoReadback": true
     },
     "proactive": {
-      "enabled": true,
+      "enabled": false,
       "checkIntervalMinMs": 1800000,
       "checkIntervalMaxMs": 5400000,
       "idleThresholdMs": 900000,
@@ -249,6 +268,18 @@
       "wakeMessageLimit": 12,
       "wakeRecentLimit": 4,
       "wakeMaxChars": 6000
+    },
+    "media": {
+      "normalize": true,
+      "maxModelBytes": 1048576,
+      "maxLongEdge": 1280,
+      "gifFrames": 12,
+      "gifTile": 240,
+      "normalizeTimeoutMs": 25000
+    },
+    "privacy": {
+      "_comment": "exposeUserId=true（默认）：agent 视角能看到群友的 QQ 号与管理员标记 isOwner —— 2026-11-28 用户决策「可以暴露给模型」。设为 false 时，带 agent 令牌的响应会剥掉 userId / user_id / isOwner（sender 群名片保留）；控制台调用始终可见。",
+      "exposeUserId": false
     }
   }
 }

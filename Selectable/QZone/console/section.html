@@ -1,0 +1,62 @@
+<!--
+  QQ 空间控制台专栏区块（模块自带前端）—— 由基础控制台在「本模块已接入且已就绪」时插入。
+
+  插入位置：基础 console.html 的 <template id="moduleSectionAnchor">。
+  导航按钮由基础 mountModuleColumn() 依据 staging.console 的 column 描述自动创建，本文件不含 nav。
+
+  迁移来源：public/console.html 的 <section id="section-qzone">（原 :2552-2599 / 48 行 / 5,078 B）
+  迁移原则：**结构一行未改**，仅去掉基础层的 2 空格额外缩进。
+
+  ⚠ 根元素 id 必须保持 "section-qzone"：基础切页逻辑与 staging.console 的 sectionId 都按它定位。
+
+  本区块属于 QZone 可选模块，调用的 /api/console/qqspace-column/*
+  由宿主 runtime 经 registry 发布的 QZone gateway factory 提供；模块缺席时 API fail-closed。
+-->
+<section id="section-qzone" data-page="qzone" class="card span-all">
+<h2>QQ 空间专栏</h2>
+<p class="meta">独立密码与独立会话 Cookie；不复用控制台令牌、小黑盒密码或其会话。配置与审计存在 <code>state/qzone-plugin-state.sqlite</code>（插件库，本页只经插件接口读写它）；<code>state/qzone-console-state.sqlite</code> 只存控制台内部簿记（审计清理记录 + 专栏密码审计），两者不混用。所有操作以服务端回执为准。</p>
+<div id="qzoneAuthStatus" class="meta" role="status">正在检查专栏密码状态…</div>
+<div id="qzoneSetup" hidden>
+  <div class="row"><label for="qzoneSetupPassword">设置独立密码</label><input id="qzoneSetupPassword" type="password" autocomplete="new-password"><button id="qzoneSetupSubmit" class="small">设置密码</button></div>
+  <div id="qzoneSetupMessage" class="meta" role="status"></div>
+</div>
+<div id="qzoneVerify" hidden>
+  <div class="row"><label for="qzoneVerifyPassword">QQ 空间专栏密码</label><input id="qzoneVerifyPassword" type="password" autocomplete="current-password"><button id="qzoneVerifySubmit" class="small">验证</button></div>
+  <div class="row"><button id="qzoneForgotOpen" class="small">忘记密码 / 重新设置</button></div>
+  <div id="qzoneVerifyMessage" class="meta" role="status"></div>
+</div>
+<div id="qzoneForgot" hidden>
+  <div class="meta">重设操作必须由服务端确认暂停状态；如果服务端拒绝，本页不会显示完成。</div>
+  <div class="row"><label for="qzoneForgotPassword">新专栏密码</label><input id="qzoneForgotPassword" type="password" autocomplete="new-password"><button id="qzoneForgotSubmit" class="small">提交重设</button><button id="qzoneForgotCancel" class="small">返回验证</button></div>
+  <div id="qzoneForgotMessage" class="meta" role="status"></div>
+</div>
+<div id="qzoneAuthStateMessage" class="err" role="status" hidden></div>
+<div id="qzonePanel" hidden>
+  <div class="row"><span id="qzoneSessionMessage" class="meta">专栏会话状态未知</span><button id="qzoneLogout" class="small">退出专栏</button></div>
+  <div class="err" id="qzoneDispatchStatus" role="alert" hidden></div>
+  <div class="meta" id="qzoneConnection" role="status">配置接口未连接。</div>
+  <div id="qzoneStateNotice" class="err" role="alert" hidden></div>
+  <div id="qzoneRetryRow" class="row" hidden><button id="qzoneRetryRead" class="small">重新读取</button><span class="meta">插件库被占用时不会自动重试，请稍后手动点击。</span></div>
+  <button id="qzoneReload" class="small">重新读取状态和配置</button>
+  <h3>空间总开关</h3>
+  <label><input id="qzoneEnabled" type="checkbox"> 启用 QQ 空间工具</label>
+  <h3>读写与工具权限</h3>
+  <div class="row"><label><input id="qzoneReadAllowed" type="checkbox"> 允许读取</label><label><input id="qzoneWriteAllowed" type="checkbox"> 允许写入</label></div>
+  <div id="qzonePermissions" class="row" style="flex-wrap:wrap;gap:14px"></div>
+  <h3>每日额度</h3>
+  <div id="qzoneQuotas" class="row" style="flex-wrap:wrap;gap:14px"></div>
+  <div class="row"><label for="qzoneInterval">主动机会间隔（分钟，最少 15 分钟）</label><input id="qzoneInterval" type="number" min="15" value="100"></div>
+  <div class="row"><label for="qzoneStart">主动活动时段（北京时间）</label><input id="qzoneStart" type="time" value="07:00"><span>至</span><input id="qzoneEnd" type="time" value="23:00"></div>
+  <div class="meta">自主行为尚未接线，当前不生效：上面两项可以编辑并保存到插件库，但当前运行时不按它们调度。</div>
+  <div class="row"><button id="qzoneSave" class="small" disabled>保存配置</button><span id="qzoneSaveMessage" class="meta" role="status"></span></div>
+  <div class="meta">本页可写字段：总开关、允许读取/写入、6 个工具权限、3 个每日额度、主动机会间隔、活动时段。保存会写进 <code>state/qzone-plugin-state.sqlite</code>。</div>
+  <h3>额度重置与暂停恢复</h3>
+  <div id="qzoneQuotaReset" class="row" style="flex-wrap:wrap;gap:10px"></div>
+  <div id="qzonePauseStatus" class="meta">读写暂停状态未连接。</div>
+  <div class="row"><button id="qzoneRecoverRead" class="small" disabled>恢复读取</button><button id="qzoneRecoverWrite" class="small" disabled>恢复写入</button><button id="qzoneRecoverAll" class="small danger" disabled>一键恢复全部</button><span id="qzoneRecoverMessage" class="meta" role="status"></span></div>
+  <h3>空间审计</h3>
+  <div class="row"><button id="qzoneAuditRefresh" class="small">刷新审计</button><span id="qzoneAuditStatus" class="meta" role="status">审计接口未连接。</span></div>
+  <div class="meta">「类型」列区分 <code>intent</code>（读/写意图）与 <code>settle</code>（写结算）。</div>
+  <div id="qzoneAudit" class="meta">尚未读取。</div>
+</div>
+</section>

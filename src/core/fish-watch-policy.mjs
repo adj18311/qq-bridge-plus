@@ -13,8 +13,8 @@
  * 本模块是纯函数：不读配置、不做网络、不落盘、不注册定时器，便于单测与复用。
  */
 
-/** 默认站点：原脚本里那条 trycloudflare 隧道，随时可能失效，所以必须可覆盖。 */
-export const FISH_DEFAULT_BASE = 'https://fifteen-cooler-cheap-vault.trycloudflare.com';
+/** 发行版不预置远端，使用时须指定自己的 --base。 */
+export const FISH_DEFAULT_BASE = '';
 
 /** 轮询间隔下限：再快也没有意义（服务端状态不是毫秒级变化的），只会打满对端。 */
 export const FISH_MIN_INTERVAL_SECONDS = 4;

@@ -162,7 +162,7 @@ const HELP = `模型额度检查 + 每次运行都私聊汇报余额
 
 判定：MiniMax 用 max_tokens:1 的探针（失败且是额度类错误 ⇒ 不足）；DeepSeek 看 user/balance。
 默认**每次运行都发一条汇报**（含两边真实数字）；只有当前在用的那一边不足时，才追加一句
-「双击对应 bat 切到另一边」的处置建议，方向由 SIDES 表决定，绝不给反方向的 bat。
+「双击对应 bat 切到另一边」的处置建议，方向由 SIDES 表决定，绝不给反方向的 bat；simulate/self-test 不读取凭据、不发请求、不写状态。
 状态仍写 state/quota-watch.json（默认不再用它抑制发送）。`;
 
 // ── 检查逻辑 ─────────────────────────────────────────────────────────────────
@@ -402,7 +402,7 @@ async function notifyOwner(text) {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-console-token': token },
     body: JSON.stringify({ kind: 'private', id: owner, message: text }),
-    signal: AbortSignal.timeout(20_000),
+    signal: AbortSignal.timeout(20_000), redirect: "error",
   });
   const body = await res.text();
   let parsed = null;
@@ -466,7 +466,9 @@ async function main() {
     return result;
   }
 
-  const cfg = readJsonFile(CONFIG_FILE);
+  const offline = Boolean(args.simulate || args.selfTestDirection);
+  const fixtureSide = args.simulate?.side ?? 'minimax';
+  const cfg = offline ? {dsh:{provider:SIDES[fixtureSide].provider,model:'offline-example'}} : readJsonFile(CONFIG_FILE);
   const provider = String(cfg.dsh?.provider ?? '');
   const currentSideId = provider === SIDES.minimax.provider ? 'minimax' : (provider === SIDES.deepseek.provider ? 'deepseek' : null);
   result.currentSide = currentSideId;
@@ -478,10 +480,10 @@ async function main() {
     + `（${currentSideId ? `当前在用：${SIDES[currentSideId].label}` : '不在已知两个档位里'}）`);
 
   const creds = {};
-  for (const name of ['MINIMAX_CN_API_KEY', 'DEEPSEEK_API_KEY']) {
+  for (const name of offline ? [] : ['MINIMAX_CN_API_KEY', 'DEEPSEEK_API_KEY']) {
     try {
       creds[name] = loadCredential(name);
-      human(`凭据 ${name}：${mask(creds[name].value)}（来自 ${creds[name].source === 'env' ? '环境变量' : '~/.dsh/.credentials.yaml'}）`);
+      human("凭据可用："+name);
     } catch (error) {
       creds[name] = { error: error?.message ?? String(error) };
       human(`凭据 ${name}：读不到（${creds[name].error}）`);
@@ -523,7 +525,7 @@ async function main() {
   }
   if (simulated) human(`⚠️ 本次用了 --simulate（测试用），上面的判定不是真实结果。`);
 
-  const last = lastProviderByKey();
+  const last = offline ? new Map() : lastProviderByKey();
   result.sessionsOnOtherSide = [...last.entries()]
     .filter(([, p]) => currentSideId && p !== SIDES[currentSideId].provider)
     .map(([key, p]) => ({ key, provider: p }));
@@ -533,7 +535,7 @@ async function main() {
   }
 
   // ── 状态与通知 ────────────────────────────────────────────────────────────
-  const prev = loadWatchState();
+  const prev = offline ? {} : loadWatchState();
   const prevNotified = prev.lastNotified ?? null;
   const nextState = {
     version: 1,
@@ -583,6 +585,22 @@ async function main() {
     result.notification = { attempted: false, sent: false, kind: 'self-test', message: null, messageId: null, error: null };
     result.notification.quiet = true;
     if (!result.ok) process.exitCode = 2;
+    return result;
+  }
+
+  if (offline) {
+    result.ok = directionCheck.ok;
+    result.simulated = true;
+    result.notification = {attempted:false,sent:false,quiet:true,kind:'simulate',message:report};
+    human(report);
+    if (!result.ok) process.exitCode = 2;
+    return result;
+  }
+
+  if (!directionCheck.ok) {
+    result.error = 'Unsafe switch direction; no report sent and no quota state written.';
+    human(result.error);
+    process.exitCode = 2;
     return result;
   }
 

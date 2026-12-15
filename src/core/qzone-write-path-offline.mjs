@@ -939,10 +939,22 @@ export function createOfflineWritePath({ store, limits, clock, transport } = {})
         result = await transport(dispatch);
         outcome = classifyTransportResult(result);
       } catch (thrown) {
-        // A throw is NOT "it did not happen": the request may have reached the platform before the
-        // failure surfaced. Classified as unknown, the reservation and the quota are kept, and
-        // nothing retries.
-        outcome = SETTLEMENT_OUTCOME.UNKNOWN;
+        // A throw is USUALLY not "it did not happen": the request may have reached the platform
+        // before the failure surfaced. That is why the default stays `unknown` — the reservation and
+        // the quota are kept, and nothing retries.
+        //
+        // ONE EXCEPTION, and only with positive evidence: if the connection was never established
+        // (ECONNREFUSED / ENETUNREACH / EHOSTUNREACH), the request never left this host. That is a
+        // FACT about the socket, not an inference from a message, and it is the only throw shape
+        // that may be upgraded to `network_unavailable` (the breaker pauses on it immediately).
+        //
+        // DELIBERATELY NOT UPGRADED: `timeout` (the write may have been accepted before the clock
+        // ran out), `ECONNRESET`/`EPIPE` (the connection existed, so bytes may have been delivered),
+        // and any bare error with no connection-level cause. Reading the bridge's outer `code`
+        // alone is not enough either — it says "network" for a timeout too.
+        outcome = isConnectionNeverEstablished(thrown)
+          ? SETTLEMENT_OUTCOME.NETWORK_UNAVAILABLE
+          : SETTLEMENT_OUTCOME.UNKNOWN;
         error = thrown;
       }
 
@@ -959,6 +971,34 @@ export function createOfflineWritePath({ store, limits, clock, transport } = {})
       });
     },
   });
+}
+
+
+/**
+ * Did this throw prove the connection was NEVER established?
+ *
+ * Only three errno values qualify, and they must be found on a `cause` chain rather than on the
+ * thrown error's own `message` — a string match would be spoofable and would also catch the
+ * bridge wrapping a timeout as "request failed". The outer `code` is deliberately ignored:
+ * `onebot-via-bridge.mjs` sets `code: "network"` for a fetch rejection that may or may not have
+ * created a socket, so it is not evidence on its own.
+ *
+ * Module-private on purpose: the export set of this file is pinned by a test, and the behaviour
+ * is already covered end-to-end through the write path (NU-1..NU-5).
+ */
+const NEVER_ESTABLISHED_CODES = new Set(['ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH']);
+
+function isConnectionNeverEstablished(thrown) {
+  // Bounded walk: a malformed or cyclic cause chain must not hang a settlement path.
+  let cursor = thrown;
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (!cursor || typeof cursor !== 'object') return false;
+    const descriptor = Object.getOwnPropertyDescriptor(cursor, 'code');
+    if (descriptor && Object.hasOwn(descriptor, 'value') && typeof descriptor.value === 'string'
+        && NEVER_ESTABLISHED_CODES.has(descriptor.value)) return true;
+    cursor = Object.getOwnPropertyDescriptor(cursor, 'cause')?.value;
+  }
+  return false;
 }
 
 export { classifyTransportResult as _classifyForTests };

@@ -78,6 +78,7 @@ export async function createQzonePluginHandle(ctx, config, runtime) {
   let subscriptions = 0;
   let disposed = false;
   let nativeHandle = null;
+  let registrationError;
   const disposers = [];
   const adapters = new Map();
   const ledgers = new Map();
@@ -941,6 +942,7 @@ export async function createQzonePluginHandle(ctx, config, runtime) {
     } catch {
       await teardown();
       state = STATES.SUBSCRIPTION_FAILED;
+      registrationError = STATES.SUBSCRIPTION_FAILED;
     }
 
     if (state === STATES.AWAITING_RUNTIME) {
@@ -1005,6 +1007,7 @@ export async function createQzonePluginHandle(ctx, config, runtime) {
       } else {
         await teardown();
         state = STATES.TOOLS_FAILED;
+        registrationError = result?.error ?? STATES.TOOLS_FAILED;
       }
     }
   }
@@ -1022,6 +1025,8 @@ export async function createQzonePluginHandle(ctx, config, runtime) {
     // `adapters.size > 0` reported `dispatchAvailable: true` for a then-`s1` call that
     // could only ever fail `origin-unbound`. `dispatchableSessions` carries the exact
     // set so a caller that does not know its session can still discriminate.
+    // Keep the model-visible status and diagnostic schemas unchanged.
+    ...(registrationError ? { registrationError } : {}),
     status: statusSnapshot,
     // The READ-ONLY diagnosis snapshot, exposed for hosts that want to ask the handle directly
     // (the `qzone_diagnose` tool is registered from the same function). Identical to what the tool
@@ -1073,7 +1078,7 @@ const RUNTIME_FACTORY = 'qzonePluginRuntimeFactory';
 // ledger's `requests` stayed empty and every dispatch ended at `consume`. This listener is the
 // missing hop: the bridge posts `{sessionId, requestId, origin}` to loopback, and the plugin
 // forwards it to the handle. The listener never invents an id or an origin.
-async function startSourceRegisterListener(section, handle) {
+async function startSourceRegisterListener(section, register) {
   const config = readSourceRegisterListenerConfig(section);
   if (config.enabled !== true) {
     // Not an error: an unconfigured listener is the default, and a misconfigured one must not stop
@@ -1086,7 +1091,7 @@ async function startSourceRegisterListener(section, handle) {
       port: config.port,
       // The SAME adapter the source-register test uses — see `createHandleRegisterAdapter` for why
       // the normalisation must not be inlined here.
-      register: createHandleRegisterAdapter(handle),
+      register,
     });
     return { listener, status: Object.freeze({ state: 'listening', port: listener.port }) };
   } catch (error) {
@@ -1209,6 +1214,12 @@ async function buildAssembledRuntime(ctx, config) {
   const options = readAssemblyConfig(config);
   if (options === null) return undefined;
   const built = createQzoneHostAssembly(options);
+  const { identityBinding, outcomesInit } = built.describe();
+  if (!identityBinding.ok || !outcomesInit.ok) {
+    await built.teardown();
+    const reason = identityBinding.action === 'conflict' ? 'account mismatch' : 'invalid write outcomes';
+    throw new Error('qzone plugin state unavailable: ' + reason);
+  }
   // C13: the listener's state lives in this MUTABLE holder, created before the handle and carried
   // on the (frozen) runtime object. The handle is frozen too, so nothing can be attached to it
   // after construction; the holder is how `apply()` reports the listener's fate without adding a
@@ -1218,6 +1229,12 @@ async function buildAssembledRuntime(ctx, config) {
     sourceRegisterStatus,
     epoch: built.runtime.epoch,
     dispatch: built.runtime.dispatch,
+    prepareSource: built.runtime.prepareSource,
+    canRenewSource: built.runtime.canRenewSource,
+    // Reuse the validated configuration and durable file, but mint a new source generation.
+    // Even an explicit initial sourceEpoch must not be reused after reconnect.
+    rebuild: () => buildAssembledRuntime(ctx, { enabled: true,
+      assembly: { ...options, sourceEpoch: undefined } }),
     sourceLifetime: built.runtime.sourceLifetime,
     // Whatever this returns is torn down by `releaseInjectedRuntime` (`host-assembly.mjs` closes
     // the store and the approval client there).
@@ -1235,10 +1252,17 @@ async function buildAssembledRuntime(ctx, config) {
 export async function apply(ctx, config) {
   const injected = await buildInjectedRuntime(ctx, config?.enabled === true);
   // An INJECTED factory wins unconditionally; assembly is only the fallback source.
-  const runtime = injected === undefined ? await buildAssembledRuntime(ctx, config) : injected;
+  let runtime = injected === undefined ? await buildAssembledRuntime(ctx, config) : injected;
   let handle;
   try {
     handle = await createQzonePluginHandle(ctx, config, runtime);
+    // A failed registration is not a loaded plugin. Stop before opening
+    // the source listener; the catch below releases the runtime and store.
+    if (handle.registrationError) {
+      const reason = handle.registrationError;
+      await handle.dispose();
+      throw new Error('qzone-safe: ' + reason);
+    }
   } catch (error) {
     // A handle that never came into existence must not leak the runtime we just built.
     await releaseInjectedRuntime(runtime);
@@ -1257,25 +1281,83 @@ export async function apply(ctx, config) {
   // behaviour rather than to nothing. The outcome is published on `diagnose().sourceRegister`
   // (`status()`'s field set is pinned elsewhere and this task must not change it).
   const sourceRegisterSection = runtime?.sourceRegister;
+  let stopped = false;
+  let closing = null;
+  let registrations = Promise.resolve();
+  let rebuild = null;
+  let listenerStatus = { state: 'not-started', reason: 'not-configured' };
+  const publishListenerStatus = () => {
+    const holder = runtime?.sourceRegisterStatus;
+    if (holder !== null && typeof holder === 'object') {
+      for (const key of Object.keys(holder)) delete holder[key];
+      Object.assign(holder, listenerStatus);
+    }
+  };
+
+  // A registration is the existing trusted entry for a NEW request. Serialize it
+  // with generation replacement so concurrent requests cannot open two stores or
+  // register against a handle that is being retired. Injected runtimes stay owned
+  // by their existing factory; only our default assembly may rebuild itself.
+  const registerSource = (sessionId, input) => {
+    const work = registrations.then(async () => {
+      if (stopped) return null;
+      if (rebuild === null && typeof runtime?.prepareSource === 'function'
+          && !(await runtime.prepareSource())) {
+        if (stopped || injected !== undefined
+            || typeof runtime?.canRenewSource !== 'function'
+            || !(await runtime.canRenewSource()) || stopped) return null;
+        rebuild = runtime.rebuild;
+        // Latch old authority closed before awaiting disposal. Its store remains
+        // available to already-started settlement until teardown has drained it.
+        const retiring = releaseInjectedRuntime(runtime);
+        await handle.dispose();
+        await retiring;
+      }
+      if (stopped) return null;
+      if (rebuild !== null) {
+        const next = await rebuild();
+        if (stopped) { await releaseInjectedRuntime(next); return null; }
+        runtime = next;
+        try {
+          handle = await createQzonePluginHandle(ctx, config, runtime);
+          // This constructor reports some subscription/tool failures as state,
+          // so a returned handle alone is not a successful publication.
+          if (handle.status().state !== STATES.DISPATCH_READY) {
+            await handle.dispose();
+            throw new Error('qzone-safe replacement handle is not ready');
+          }
+        }
+        catch (error) { await releaseInjectedRuntime(runtime); throw error; }
+        if (stopped) {
+          await handle.dispose();
+          await releaseInjectedRuntime(runtime);
+          return null;
+        }
+        rebuild = null;
+        publishListenerStatus();
+        // The bridge may have changed again while old work was settling.
+        if (!(await runtime.prepareSource()) || stopped) return null;
+      }
+      if (stopped) return null;
+      return createHandleRegisterAdapter(handle)(sessionId, input);
+    });
+    registrations = work.catch(() => {}); // one failed request must not poison the queue
+    return work;
+  };
   const started = config?.enabled === true && sourceRegisterSection !== undefined
-    ? await startSourceRegisterListener(sourceRegisterSection, handle)
+    ? await startSourceRegisterListener(sourceRegisterSection, registerSource)
     : { listener: null, status: Object.freeze({ state: 'not-started', reason: 'not-configured' }) };
-  // Publish on the holder `buildAssembledRuntime` created BEFORE the handle: the handle is frozen,
-  // its signature is pinned by another test, and this object is the one channel both sides share.
-  const holder = runtime?.sourceRegisterStatus;
-  if (holder !== null && typeof holder === 'object') {
-    for (const key of Object.keys(holder)) delete holder[key];
-    Object.assign(holder, started.status);
-    holder.listenerStarted = started.listener !== null;
-  }
+  listenerStatus = { ...started.status, listenerStarted: started.listener !== null };
+  publishListenerStatus();
 
   return () => {
-    // The listener is closed FIRST: after `handle.dispose()` the registration path would refuse
-    // anyway, and closing in this order means no request can arrive between the two.
-    const closing = started.listener === null ? Promise.resolve() : started.listener.close();
-    void handle.dispose()
-      .then(() => closing, () => closing)
-      .finally(() => releaseInjectedRuntime(runtime));
+    if (closing !== null) return closing;
+    stopped = true; // pending registrations must never rebuild after stop
+    const listenerClose = started.listener === null ? Promise.resolve() : started.listener.close();
+    const retiring = releaseInjectedRuntime(runtime);
+    closing = Promise.allSettled([listenerClose, handle.dispose(), retiring, registrations])
+      .then(() => undefined);
+    return closing;
   };
 }
 

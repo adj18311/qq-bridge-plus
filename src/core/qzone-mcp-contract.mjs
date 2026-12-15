@@ -20,7 +20,10 @@ function schema(properties, required) {
 
 const definitions = {
   read_posts: schema({ target_uin: qq, ...page }, ['target_uin']),
-  read_comments: schema({ tid: id, target_uin: qq, ...page }, ['tid', 'target_uin']),
+  // `comment_id` is OPTIONAL and only useful for a REPLY: naming one comment makes the read
+  // return just that comment AND record reply evidence for it. Without it the read stays a
+  // plain page read that records nothing.
+  read_comments: schema({ tid: id, target_uin: qq, comment_id: id, ...page }, ['tid', 'target_uin']),
   publish: schema({
     content: text,
     ugc_right: { type: 'integer', enum: [1, 4, 16, 64, 128] },

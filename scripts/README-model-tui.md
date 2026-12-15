@@ -17,16 +17,30 @@
 - 本脚本：**细粒度**手动档（逐会话挑模型），写盘前不动任何文件，写盘时只改 `dsh.provider/model`
   和 `socialV2.modelOverrides`。
 
+## Windows 1.2.1 · DSH 0.3.0-rc.2
+
+模型能力按供应商 ID 和模型 ID **共同**查询。显示名称相同并不表示档位通用。以当前目录为准：
+
+- 官方样本 `deepseek-official/deepseek-flash`：Low、High、Max。
+- OpenDesign 样本 `opendesign/deepseek-v4.1-flash`：Off、Minimal、Medium、Max。
+- 如果某目录只声明 Medium、Max，就只显示这两档。`off` 是明确关闭思考，不是留空，也不是默认档。
+
+菜单切换时，先预览目标模型，再按 Enter 确认具体档位或留空。Esc 或刷新取消未确认的选择。按 `e` 仅改档位，不固定原先继承的供应商或模型。
+正式保存前会重读目录并校验全局和受影响会话的有效值。会话未设档位时继承全局；如果新供应商不支持该值，必须为会话选合法档位或调整全局设置。不会自动把 Medium 映射为 High，也不会自动换供应商。
+目录缺失、授权失败或有效档位不匹配时不写盘。若写盘后热更新未确认，必须分别检查磁盘和正在运行的桥接；成功回读设置也不等于真实上游请求成功。
+
 ## 1. 界面
+
+下文“示例私聊号”“示例群号”仅作占位，不可直接当作账号使用；不同示例不一定指同一会话。历史测试模型和测试脚本不是本版的默认接线或安装前提。
 
 ```
 模型管理器  （改动只留在内存，选中 exit 按 Enter 才写盘）
-额度  本地 Codex 模型未配置额度查询（provider local-codex-app-server）  ｜  MiniMax 5h 剩余 62%（3h3m 后重置） · 周剩余 66%（5d19h 后重置）  ｜  DeepSeek 余额 36.71 CNY  （按 private:1420193228（实际 provider）；18:44:50 拉取，按 r 刷新）
+额度  各提供商按当前会话显示剩余额度或查询状态（示意，不包含实际余额和会话信息）。
 目录  DSH 模型目录 3 个 provider / 11 个模型 （18:44:50 拉取，按 r 刷新；菜单内容 = 目录内容）
 ──────────────────────────────────────────────────────────────────────────
->1.  私人会话 private:1420193228   gpt-6.1-sol · 强度 medium (实际: gpt-6.1-sol)                 ［单独设置］
- 2.  私人会话 private:1234567890   deepseek-flash · 强度 high (实际: deepseek-flash)             ［单独设置］
- 3.  群会话 group:863736632        MiniMax-M3.1-Flash-Preview · 强度 跟随全局（high） (实际: …)  ［跟随全局］
+>1.  私人会话 private:示例私聊号   gpt-6.1-sol · 强度 medium (实际: gpt-6.1-sol)                 ［单独设置］
+ 2.  私人会话 private:示例私聊号   deepseek-flash · 强度 high (实际: deepseek-flash)             ［单独设置］
+ 3.  群会话 group:示例群号        MiniMax-M3.1-Flash-Preview · 强度 跟随全局（high） (实际: …)  ［跟随全局］
  4.  全局档位                      deepseek-flash（provider deepseek-account） · 强度 high       ［新会话/未单独设置的会话］
  5.  exit                          退出（无改动，不写盘）
 ──────────────────────────────────────────────────────────────────────────
@@ -51,10 +65,7 @@
     `--no-quota` 跳过联网查询（此时仍会按当前 provider 报「有没有额度查询能力」）。
 - **目录行**（常驻，A②/A⑤）：菜单内容的来源是运行中桥接的 `GET /api/dsh/models`（A① 只读接口）。
   - 正常：`DSH 模型目录 N 个 provider / M 个模型（… 拉取，按 r 刷新）`；
-  - 读不到（404 / 401 / 超时 / 桥接自报降级 / 空目录）：**必须显示**「已降级：DSH 目录读取失败，已退回仅
-    DeepSeek 的兜底（原因：…；兜底项未经本次目录验证）」，菜单换成只含 DeepSeek 家族的兜底清单
-    （兼容 `deepseek-account` / `deepseek-official`，每项标「兜底·未验证」），**不空菜单、不静默、不混入
-    MiniMax/GPT**。
+  - 读不到（404 / 401 / 超时 / 降级 / 空目录）：显示原因，兜底清单仅供查看，不得更改。恢复后按 `r` 重新读取。
 - **列表顺序固定**：全部单会话条目（私人在前、群在后，各自号码升序）→ `全局档位` → `exit`。
   条目来自 `config.json` 的 `allow.private` / `allow.groups`；key 形如 `private:<qq>` / `group:<gid>`，
   每行都标注「私人会话」/「群会话」。
@@ -109,7 +120,7 @@
 子菜单②：思考强度（**选中模型后自动进入**；也可以在主列表按 `e` 直接给当前条目改强度，不换模型）
 
 ```
-为 private:1420193228 选择思考强度（modelOverrides 的 reasoningEffort；只列该模型声明过的档位）
+为 private:示例私聊号 选择思考强度（modelOverrides 的 reasoningEffort；只列该模型声明过的档位）
 >1.  low           低 · 快速回复
  2.  medium        中 · 平衡速度与质量 · （defaultEffort） · ← 当前
  3.  high          高 · 更努力地推理
@@ -119,16 +130,12 @@
 
 - **只列所选模型 `reasoning.efforts` 里声明过的档位**（带 name/description，默认档位有标记）——
   不裁剪成 low/high/max，也不把 medium 映射成 high；
-- 该模型**没有声明任何档位** ⇒ 只有一条信息项「该模型不支持思考强度」，直接 `Enter` 确认（**不给空菜单**）；
-  兜底菜单里的模型档位未知 ⇒ 显示「思考强度未知（兜底·未验证）」，同样可直接确认（不写 `reasoningEffort`）；
-- 档位能不能热生效取决于桥接版本（需含 t5 兼容扩展，见 §11）：本工具**不预过滤、不改名**，旧版桥接
-  400 时摘要会如实说「未能热生效」；
-- 切换模型后 `reasoningEffort` **重置为该模型的 `defaultEffort`**；没有 default ⇒ 留空/跟随
-  （单会话 = 覆盖表删掉该字段；全局 = 写 `""`），界面会提示这次重置，并清掉旧模型残留的档位；
+- 没有可选档位时，确认后全局留空或会话继承全局；后者仍须通过有效档位校验；
+- 切换模型后的初始光标指向目标模型自己的默认档位，没有默认值则指向留空。确认前不改动工作副本；
 - `Enter` 确认、`Esc`（或 `b`）返回；**确认只改内存**，列表里立刻能看到新值；
 - 光标定位规则：该会话**已单独设置** → 停在它现在用的模型上；**没单独设置** → 停在「跟随全局」上；
   全局档位条目 → 停在当前 `dsh.provider/model` 上；当前档位不在菜单里 → 停在「保持当前」；
-- 确认一个**与现状完全相同**的值 → 提示「未变化：… 没有记入改动」，不会凭空多出一笔改动；
+- 与现状完全相同的设置不会产生文件差异；
 - 「跟随全局」= **从 `modelOverrides` 删掉这个 key**（不是把全局值写进去；`reasoningEffort` 随整条一起没）；
 - `全局档位` 条目走同一个菜单，但没有「跟随全局」那一项；它的「留空/跟随」是
   `dsh.reasoningEffort = ""`（显式未设置，下一条 `selectModel` 省略档位、由模型自身默认决定）。
@@ -175,7 +182,7 @@ node scripts\model-tui.mjs --help                :: 完整帮助
 
 > 目录接口就是桥接控制台上的 `GET /api/dsh/models`（与热更新同一个令牌、同一个 `consolePort`）。
 > 桥接是**旧版本**（还没加载 A① 路由，返回 404）时，目录行会明确显示「已降级 + 原因」，菜单只剩
-> DeepSeek 兜底；此时仍能改模型，只是看不到目录里的其它 provider（重启桥接加载新路由后恢复）。
+> DeepSeek 兜底；此时仅能查看，目录恢复后按 `r` 重试。
 > `--config` 指向非仓库根的配置文件时，目录/额度照常读，但**热生效仍会跳过**（端点只会写它自己那份
 > 仓库根 `config.json`）。
 
@@ -224,11 +231,11 @@ set BRIDGE_CONSOLE_TOKEN=<控制台令牌>           :: 覆盖热生效用的令
 node scripts\model-tui.mjs --dry-run --input number --script keys.txt
 ```
 
-## 6. 生效时机（写盘之后）—— 自动热生效，失败才要重启
+## 6. 写盘后尝试热更新
 
 **结论先说**：正常情况（桥接在跑、本机、仓库根的 `config.json`）**不用重启**。`exit` 写盘成功后，
 本工具会自动调一次运行中桥接的 `POST /api/dsh/model`，让桥接**不重启**就把新档位装进内存，
-已存在的会话在**下一条消息**就地重新 `selectModel`（摘要里会打印「已热生效…下一条消息生效」）。
+已存在的会话在**下一条消息**就地重新 `selectModel`（设置回读与实际模型请求须分开确认）。
 
 ### 6.1 端点成功时的完整链路
 
@@ -237,27 +244,19 @@ node scripts\model-tui.mjs --dry-run --input number --script keys.txt
    `BRIDGE_CONSOLE_TOKEN` 环境变量 → `config.json` 的 `consoleToken` → `state/console-token`（桥接自动
    生成的那份，常态就是它）；返回 401/403 时摘要会写明「令牌来源：…」，不让你对着「未授权」猜。
    端口取 `config.json` 的 `consolePort`，可用 `--console-port` 覆盖；
-3. 请求体**只含这次真正改动的字段**（这点很重要）：
+3. 请求体按变更范围发送：
    - 全局档位 → `provider` / `model` / `reasoningEffort`（**字符串原样发**；`null` = 显式清空）；
-   - 单会话 → `modelOverrides: {"private:<QQ号>": {provider, model, reasoningEffort?}}`；
+   - 单会话 → `modelOverrides: {"private:<QQ号>": {provider?, model?, reasoningEffort?}}`；
      `reasoningEffort` **省略** = 端点保持现值；**`null`** = 显式删掉该 key 的 `reasoningEffort`（留空/跟随）。
-     本工具换模型时一定会显式发 `defaultEffort` 或 `null`，所以旧模型的档位不会被悄悄带过去；
+     本工具换模型时一定会显式发已确认的档位或 `null`，所以旧模型的档位不会被悄悄带过去；
    - 「跟随全局」→ `removeOverrides: ["private:<QQ号>"]`（**删 key**，不是把全局值写进去）。
-4. 端点重读 `config.json`，再按自己的规则分两支处理（**两支都以实测为准**）：
-   - **有变化时**：`config.json.bak-model-<时间戳>` 备份 → 原子写 → 同步内存 → `modelSelectionEpoch += 1`；
-   - **无变化时（TUI 先写盘的常态）**：**只同步内存**，不写盘、不备份、**不递增 epoch**，
-     响应里 `wrote:false`、`backup:null`、`changes:[]` —— 这正是本工具写盘后调它时的常态，别把它
-     说成「桥接又改写了一遍」。
-   两支都会回一个 `applied`：桥接内存里**实际**生效的档位 + 覆盖表（真端点必返 `modelOverrides`；
-   未设置 `reasoningEffort` 时回 `null`）；
+4. 端点重读 `config.json`。磁盘值已一致时无需重复写入；若内存选模状态改变，仍要更新 `modelSelectionEpoch`。
+   `wrote:false` 不表示内存没变。响应中的 `applied` 是桥接当前内存值，不是上游的模型请求记录。
 5. 本工具**比对回读值**：`applied.provider/model` 必须等于我们刚写进磁盘的档位；本次发过
    `reasoningEffort` 时，`applied.reasoningEffort` 也必须一致（`null`/`''` 都算「清空」）；端点返回
    `applied.modelOverrides` 时（真端点必返）还要与内存快照**同形比对**（对象键排序后逐字段比，
    其中 `"reasoningEffort": null` 与字段缺失视为同义）。
-   对得上才打印「已热生效」——**端点说 ok 也不算数**；`wrote`/`changes` 会被如实写进摘要。
-
-因为桥接就是这几个字段的唯一写入者、而我们的补丁只覆盖本次改动的字段，所以**不会**顺手覆盖别人
-（控制台、别的脚本）改过的其它字段。
+   对得上才打印「已热生效」，只返回 ok 不足以确认。
 
 ### 6.2 什么情况下会「未能热生效」（摘要里都有明确原因 + 命令）
 
@@ -266,8 +265,7 @@ node scripts\model-tui.mjs --dry-run --input number --script keys.txt
 | 桥接没在跑 / 端口不通 / 4 秒无响应 | 「调不到桥接端点 http://127.0.0.1:<port>/api/dsh/model（…）」 | 桥接**本来就没跑**的话不用管：下次启动自然读到新配置。若你刚重启过它，等它起来后重启一次或再跑一遍本工具 |
 | 桥接在跑但是**老版本**（没有这个端点） | 端点返回「not found」（HTTP 404） | 换用含该端点的桥接版本（见 §7.3），或重启桥接让新代码生效；老版本只能靠重启 |
 | 端点报错（模型目录读不到、鉴权失败、写盘失败…） | 「桥接端点拒绝了这次热更新（HTTP 4xx/5xx + 原文）」 | 按原文里的原因处理（例如 DSH 没起来 → 目录读不到）；随后运行 `restart.bat` |
-| **端点拒绝思考强度**（桥上还是只认 low/high/max 的旧版本） | 摘要会有「这次拒绝点名了思考强度：目录档位（medium/xhigh/off…）只有含 t5 兼容扩展的桥接才会按目标模型声明接受，旧版只认 low/high/max」 | 配置已按目录声明**原样**写好（没改名、没降级）。重启到含 t5 的桥接（t1+t5）后按磁盘加载；**不要**手动把档位改成 high/max |
-| **强度回读对不上** | 「reasoningEffort 期望 medium、桥接回读 max」 | 桥上还是旧语义（不动 `applied`）。别信那次 ok，也**不要**改档位名；重启到新桥接或找维护者 |
+| **端点拒绝思考强度或回读不一致** | 未能热生效或无法确认 | 检查当前目录、供应商、继承与桥接版本，禁止自动映射档位 |
 | 端点返回 ok 但回读值对不上 | 「桥接端点返回 ok 但回读值对不上（provider/model/强度 期望…回读…）」 | 说明内存里是别的东西（有人同时改了配置、或桥上逻辑不同）。**别信摘要里的 ok**，跑 `restart.bat` 让它按磁盘重读 |
 | `--no-hot-apply` | 「写盘后没有调热更新端点」 | 你显式要求跳过；要生效就 `restart.bat` |
 | `--config` 指向**非仓库根**的配置文件 | 「已跳过热生效：端点只会写它自己那份 config.json」 | 这是刻意的保护（否则会改到真配置）。对仓库根的 `config.json` 再跑一次，或 `restart.bat` |
@@ -295,6 +293,8 @@ node scripts\model-tui.mjs --dry-run --input number --script keys.txt
 
 ## 7. 实测记录（2026-10-12）
 
+> 本节是当时版本的历史记录，不代表 RC2 的目录、交互、热更新或验收结果。
+
 在 **<仓库根>** 上跑过（`config.json` 的 sha256 与 mtime 全程受保护，测试后已还原原文件）。
 所有需要写盘的用例都先用 `--config <副本>` 或 `--dry-run` 试，最后才在真 `config.json` 上跑一次并还原：
 
@@ -304,17 +304,17 @@ node scripts\model-tui.mjs --dry-run --input number --script keys.txt
 | --- | --- | --- |
 | 语法 / 帮助 | `node --check scripts/model-tui.mjs`、`--help` | 退出码 0 |
 | 只有额度没有改动 | `--dry-run --input number --script`（`7\r`） | 打印「无改动，未写盘」；`config.json` sha256+mtime 不变 |
-| 编号模式改单会话 | `--dry-run --input number --script`（`2\r2\r7\r`） | 打印将写入 `private:1234567890 → MiniMax-M3`（`reasoningEffort` 原样保留） |
-| 方向键模式改单会话 | `--dry-run --script`（`↓↓ Enter ↓↓ Enter ↓↓↓↓ Enter`） | 打印将写入 `private:3987026018 → deepseek-flash` |
+| 编号模式改单会话 | `--dry-run --input number --script`（`2\r2\r7\r`） | 打印将写入 `private:示例私聊号 → MiniMax-M3`（`reasoningEffort` 原样保留） |
+| 方向键模式改单会话 | `--dry-run --script`（`↓↓ Enter ↓↓ Enter ↓↓↓↓ Enter`） | 打印将写入 `private:示例私聊号 → deepseek-flash` |
 | 「跟随全局」 | `--dry-run` 子菜单选「跟随全局」 | 摘要显示 `{…} → (无)`（key 被删除） |
 | 全局档位 | `--dry-run` 第 6 项 → 候选 2 | 摘要显示 `dsh.model: "MiniMax-M3.1-Flash-Preview" → "MiniMax-M3"` |
-| 真写盘 | `--input number --script`（改 `private:3987026018`） | 备份 `config.json.bak-tui-20261012T184537`（原始字节，sha256 `4216e0181c16982e…` 与测试前一致）；新文件 sha256 变化；回读自检「一致」；随后已把 `config.json` 还原回原 sha256 与 mtime |
+| 真写盘 | `--input number --script`（改 `private:示例私聊号`） | 备份 `config.json.bak-tui-20261012T184537`（原始字节，sha256 `4216e0181c16982e…` 与测试前一致）；新文件 sha256 变化；回读自检「一致」；随后已把 `config.json` 还原回原 sha256 与 mtime |
 | 无改动不产生备份 | 同上但直接选 exit | 备份数不变 |
-| **多位编号（本轮新增）** | 合成仓库（12 私聊 + 3 群 = 17 项）`--input number --script`：`12\r2\r17\r` | 底部显示「编号输入：12」并跳到第 12 项，摘要 `private:10012 → MiniMax-M3` |
-| **编号接不上就重开（本轮新增）** | 同上，`25\r…` | 17 项列表里 `2` 先到第 2 项，`5` 接成 25 超界 → 改成第 5 项（子菜单标题为 `private:10005`） |
+| **多位编号（本轮新增）** | 合成仓库（12 私聊 + 3 群 = 17 项）`--input number --script`：`12\r2\r17\r` | 底部显示「编号输入：12」并跳到第 12 项，摘要 `private:示例私聊号 → MiniMax-M3` |
+| **编号接不上就重开（本轮新增）** | 同上，`25\r…` | 17 项列表里 `2` 先到第 2 项，`5` 接成 25 超界 → 改成第 5 项（子菜单标题为 `private:示例私聊号`） |
 | **编号越界提示（本轮新增）** | 同上，`100\r…`、`0\r…` | 显示「没有第 100/0 项：这里一共 17 项（输入 1~17 之间的编号即可，多位数字可以连打）」，光标不动 |
 | **子菜单光标默认位（本轮新增）** | 同上：`5\r`（该 key 已有覆盖）/ `16\r`（全局）/ `1\r`（无覆盖） | 分别停在第 3 个候选（`deepseek-flash`）/ 第 1 个候选（当前全局档位）/ 「跟随全局」 |
-| **确认同值提示未变化（本轮新增）** | 同上：`5\r\r17\r` | 打印「未变化：private:10005 已经是 deepseek-flash…没有记入改动」，随后 `exit` 报「无改动，未写盘」 |
+| **确认同值提示未变化（本轮新增）** | 同上：`5\r\r17\r` | 打印「未变化：private:示例私聊号 已经是 deepseek-flash…没有记入改动」，随后 `exit` 报「无改动，未写盘」 |
 | **ledger 懒加载 / r 重读（本轮新增）** | TTY 伪装驱动跑合成仓库，中途外部往 `state/token-usage.jsonl` 追加一条记录 | 按一次 `↓` 重绘后「实际」由 `MiniMax-M3` 变成 `deepseek-flash`；按 `r` 同样刷新；脚注显示快照时间 |
 | **并发落盘保护（本轮新增）** | TTY 伪装驱动：改完内存档位后外部改 `config.json`，再按 exit | 退出码 1；「config.json 已被其它进程修改，本次改动未写入。」+ before/after sha256 + 备份 `<配置文件名>.bak-tui-<时间戳>-conflict`；外部改动保留、TUI 改动未落盘 |
 | raw mode / 终端恢复 | TTY 伪装 preload 喂分块按键（含单独 `ESC` 再 `[B` 的 45ms 定时器路径） | `setRawMode(true)` → `setRawMode(false)`；光标 hide/show；清屏重绘；退出码 0 |
@@ -331,8 +331,8 @@ node scripts\model-tui.mjs --dry-run --input number --script keys.txt
 
 | 场景 | 命令 | 结果 |
 | --- | --- | --- |
-| **cmd 里跑 bat** | ConPTY 里 `call "<仓库根>\模型管理.bat" --config <副本>`（等价双击） | 中文标题/额度行/列表全部正常；`↓ ↓ Enter ↓ ↓ Enter` 进子菜单并确认；`r` 重新拉取额度（时间戳刷新为 19:05:14）；`↓↓↓↓ Enter` 选中 exit → 落盘成功：备份 `console-config.json.bak-tui-<时间戳>`（临时副本的备份，已清理）、自检「一致」、摘要 `private:3987026018 → MiniMax-M3`；末尾 `pause` 与光标恢复（`[?25h`）都正常 |
-| **PowerShell 里跑脚本** | ConPTY 里 `powershell.exe -File run-console-ps.ps1`（内部 `node scripts\model-tui.mjs --config <副本> --no-quota`） | 编号键 `3 → Enter → 3 → Enter → 7 → Enter` 走完全流程；底部「编号输入：7」提示可见；落盘成功（备份 `console-config-ps.json.bak-tui-<时间戳>`（临时副本的备份，已清理），摘要 `private:3987026018 → (无) → {"provider":"deepseek-account","model":"deepseek-flash"}`） |
+| **cmd 里跑 bat** | ConPTY 里 `call "<仓库根>\模型管理.bat" --config <副本>`（等价双击） | 中文标题/额度行/列表全部正常；`↓ ↓ Enter ↓ ↓ Enter` 进子菜单并确认；`r` 重新拉取额度（时间戳刷新为 19:05:14）；`↓↓↓↓ Enter` 选中 exit → 落盘成功：备份 `console-config.json.bak-tui-<时间戳>`（临时副本的备份，已清理）、自检「一致」、摘要 `private:示例私聊号 → MiniMax-M3`；末尾 `pause` 与光标恢复（`[?25h`）都正常 |
+| **PowerShell 里跑脚本** | ConPTY 里 `powershell.exe -File run-console-ps.ps1`（内部 `node scripts\model-tui.mjs --config <副本> --no-quota`） | 编号键 `3 → Enter → 3 → Enter → 7 → Enter` 走完全流程；底部「编号输入：7」提示可见；落盘成功（备份 `console-config-ps.json.bak-tui-<时间戳>`（临时副本的备份，已清理），摘要 `private:示例私聊号 → (无) → {"provider":"deepseek-account","model":"deepseek-flash"}`） |
 | **中文与列对齐（量测）** | 把两次抓到的 VT 流用测试脚本重建成屏幕文本，再按**显示宽度**（CJK 记 2 列）算列号 | 两个控制台里 5 条会话行的 `［单独设置］/［跟随全局］` 标记列**都落在第 99 列**（完全对齐）；中文全部正常（cmd 侧靠 `chcp 65001`，PowerShell 侧 Node 直接走控制台 API 写 UTF-16，不依赖 `chcp`）。模型名与 `(实际: …)` 按规格紧挨着显示，所以 `(实际` 的起始列会随模型名长短变化 —— 这是刻意的（对齐的是模型列与标记列） |
 
 键位手感：两套按键（`↑/↓` 与编号）在真控制台里都即时生效；`Esc`/`b` 返回子菜单、`r` 刷新、
@@ -363,7 +363,7 @@ node scripts\model-tui.mjs --dry-run --input number --script keys.txt
 | --- | --- | --- |
 | **真热生效（第一轮 19:54:29）** | `node scripts\model-tui.mjs --no-quota --input number --config <仓库 config.json> --script`（`6\r2\r7\r`：全局档位 → 候选 2 → exit） | 写盘前 `config.json` = sha256 `4216e0181c16982e…` / 7805 字节 / mtime_ns `1791805501178412500`；摘要「【写盘完成】… 自检 sha256 `4216e0181c16982e…` → `62173a0a51cfb633…`」+「**已热生效** … **下一条消息生效**」；改档后 sha256 `62173a0a51cfb633…` / 7789 字节；`bridge.log` 出现「控制台：模型档位已热更新（dsh.model），epoch=27」（**就地**热更新，pid 不变） |
 | **真热生效复跑（第二轮 19:55:47，token 来源改完之后）** | 同上（`6\r2\r7\r`） | 同样「已热生效」（`wrote:false`：磁盘已由本工具写好、端点只同步内存）；`bridge.log`「模型档位已热更新（dsh.model），epoch=28」；说明改 `consoleToken()` 没破坏成功路径 |
-| **当场还原并核验** | 用同一端点 `POST {"provider":"minimax-cn","model":"MiniMax-M3.1-Flash-Preview"}` 改回基线 → 再 `os.utime` 把 mtime 拨回 | 还原时刻 **19:54:29 / 19:55:47**（写前备份名的时间戳 `…T195429` / `…T195547` 可对）；还原 POST 返回 `wrote:true` / `changes:[dsh.model MiniMax-M3 → MiniMax-M3.1-Flash-Preview]` / `backup config.json.bak-model-<时间戳>`；**当场**打印核验：sha256 `4216e0181c16982e…`、7805 字节、mtime_ns `1791805501178412500` —— **三项与写盘前完全相同**；主人的 `socialV2.modelOverrides["private:1234567890"]` 全程原样（本轮**没有**拿它当跟随全局的测试对象） |
+| **当场还原并核验** | 用同一端点 `POST {"provider":"minimax-cn","model":"MiniMax-M3.1-Flash-Preview"}` 改回基线 → 再 `os.utime` 把 mtime 拨回 | 还原时刻 **19:54:29 / 19:55:47**（写前备份名的时间戳 `…T195429` / `…T195547` 可对）；还原 POST 返回 `wrote:true` / `changes:[dsh.model MiniMax-M3 → MiniMax-M3.1-Flash-Preview]` / `backup config.json.bak-model-<时间戳>`；**当场**打印核验：sha256 `4216e0181c16982e…`、7805 字节、mtime_ns `1791805501178412500` —— **三项与写盘前完全相同**；主人的 `socialV2.modelOverrides["private:示例私聊号"]` 全程原样（本轮**没有**拿它当跟随全局的测试对象） |
 | **回读不符就不认 ok** | 沙箱 + 假端点回 `200 {"ok":true,"applied":<别的档位>}` | 「未能热生效：桥接端点返回 ok 但**回读值对不上**（provider 期望 …、桥接回读 …）」——不轻信 ok |
 | **端点不可达（超时）** | 沙箱仓库（脚本副本 + `config.json` 指向只接受不回响应的 TCP 服务） | 「**未能热生效**：调不到桥接端点 `http://127.0.0.1:<port>/api/dsh/model`（**4 秒超时**）」+「config.json 已经写好，改动不会丢」+ `restart.bat` |
 | **端点拒绝** | 沙箱 + 假端点返回 `500 {"ok":false,"error":"模拟失败：读不到 DSH 模型目录"}` | 「未能热生效：桥接端点拒绝了这次热更新（**HTTP 500 模拟失败…**）」 |
@@ -432,7 +432,7 @@ node scripts\model-tui.mjs --dry-run --input number --script keys.txt
 | --- | --- | --- |
 | 只列声明档位 | 全局 → `gpt-6.1-sol` | 档位菜单只有 `low/medium/high/xhigh` + 「留空 / 跟随」，**没有 max**；带 name/description；光标停在 `defaultEffort`（medium） |
 | 切模型重置 defaultEffort | 会话 → `gpt-6-astra`（默认 medium） | 内存摘要「思考强度已重置为该模型 defaultEffort「medium」」；列表该行 `gpt-6-astra · 强度 medium` |
-| 写入 + 热生效传递真实档位 | `1\r2\r\r5\r`（真写盘，假端点回读磁盘） | 磁盘 `{"provider":"local-codex-app-server","model":"gpt-6-astra","reasoningEffort":"medium"}`；POST body 原样带 `reasoningEffort:"medium"`；回读一致 → 「已热生效 … 思考强度（medium（private:1420193228））也已同步」；备份 `config.json.bak-tui-…`、自检「回读 JSON 与内存一致 = 是」 |
+| 写入 + 热生效传递真实档位 | `1\r2\r\r5\r`（真写盘，假端点回读磁盘） | 磁盘 `{"provider":"local-codex-app-server","model":"gpt-6-astra","reasoningEffort":"medium"}`；POST body 原样带 `reasoningEffort:"medium"`；回读一致 → 「已热生效 … 思考强度（medium（private:示例私聊号））也已同步」；备份 `config.json.bak-tui-…`、自检「回读 JSON 与内存一致 = 是」 |
 | 声明档位 xhigh 也能热生效 | 会话 → `gpt-6.1-sol` → 档位 `xhigh` | 磁盘 `reasoningEffort:"xhigh"`；POST 带 `xhigh`；回读一致 → 「已热生效」 |
 | 全局档位同一套 | 全局 → `gpt-6.1-sol` | 变更摘要 `dsh.reasoningEffort: "high" → "medium"`；POST `{"provider":"local-codex-app-server","model":"gpt-6.1-sol","reasoningEffort":"medium"}`；「已热生效」 |
 | 无档位模型可直接确认并清空旧值 | 会话（原 high）→ `MiniMax-M3` | 切模型即清空：「该模型未声明任何思考档位（不支持思考强度）⇒ reasoningEffort 已留空/跟随（原档位「high」已清除）」；档位菜单只有「该模型不支持思考强度」；磁盘覆盖 `{"provider":"minimax-cn","model":"MiniMax-M3"}`（无 effort）；POST 显式 `"reasoningEffort":null`；回读一致 → 「已热生效」 |
@@ -446,7 +446,7 @@ node scripts\model-tui.mjs --dry-run --input number --script keys.txt
 | --- | --- | --- |
 | 无查询能力 | 光标在 `local-codex-app-server` 的会话（ledger 实际 provider） | 「**本地 Codex 模型未配置额度查询**（provider local-codex-app-server）」，不显示 0 |
 | 有能力但凭证不可用 | 设 `MINIMAX_CN_API_KEY/DEEPSEEK_API_KEY=fake-…` 后跑 | MiniMax：「**API Key 不可用，无法查询余额**（HTTP 200 base_resp 1004 login fail…）」；DeepSeek：「**API Key 不可用，无法查询余额**（HTTP 401 …）」 |
-| 按实际 provider 切换 | 光标从会话 1（实际 local-codex）移到会话 3（实际 minimax） | 第一格随之变为 `MiniMax …`，行尾标 `（按 private:1420193228 / group:863736632（实际 provider））` |
+| 按实际 provider 切换 | 光标从会话 1（实际 local-codex）移到会话 3（实际 minimax） | 第一格随之变为 `MiniMax …`，行尾标 `（按 private:示例私聊号 / group:示例群号（实际 provider））` |
 | `--no-quota` | 同上加 `--no-quota` | 「本地 Codex 模型未配置额度查询（--no-quota：已跳过联网查询）」——能力说明仍保留 |
 
 #### 7.6.4 A⑤ 降级 / A⑥ 安全行为（夹具）
@@ -466,7 +466,7 @@ node scripts\model-tui.mjs --dry-run --input number --script keys.txt
 
 #### 7.6.5 联合验证：真实 TUI → 补丁 → 真实 `src/bridge.js` → 真实 DSH 目录（2026-10-17）
 
-做法：用仓库既有的 `scripts/audit-bridge-harness.mjs` 把**真实 `src/bridge.js`（含 t1+t5）**跑在临时仓库里
+做法：用当时开发仓库的（本候选未附带） `scripts/audit-bridge-harness.mjs` 把**真实 `src/bridge.js`（含 t1+t5）**跑在临时仓库里
 （临时 config/state，QQ/DSH/SnowLuma 全是桩）；目录用桥接自己的 `NodeApiClient` 从 `19387` **只读**
 `session/modelCatalog` 取回后注入（4 provider / 15 model，`local-codex-app-server` 7 个模型与
 `minimax-cn/MiniMax-M3` 的声明档位都是真的）；再由**真实 `scripts/model-tui.mjs`** 连这个 console 端口
@@ -474,9 +474,9 @@ node scripts\model-tui.mjs --dry-run --input number --script keys.txt
 
 | 用例 | 手法（真实 TUI 按键） | 证据（界面 / 桥接磁盘 / 桥接内存） |
 | --- | --- | --- |
-| A 会话换到真实模型（真实 defaultEffort） | `1\r` → 选 `gpt-6-astra`（第 10 项，目录 default=low）→ Enter | 目录行「4 个 provider / 15 个模型」，菜单列出全部 7 个 GPT 模型（真实 id/显示名/声明档位）；摘要「思考强度已重置为该模型 defaultEffort「low」」；「【写盘完成】… 自检：回读 JSON 与内存一致 = 是」；「已热生效：端点又改写了 1 处并同步了内存（epoch 1）；思考强度（low（private:1420193228））也已同步」；桥接磁盘 = 内存 = `{provider:local-codex-app-server, model:gpt-6-astra, reasoningEffort:low}` |
+| A 会话换到真实模型（真实 defaultEffort） | `1\r` → 选 `gpt-6-astra`（第 10 项，目录 default=low）→ Enter | 目录行「4 个 provider / 15 个模型」，菜单列出全部 7 个 GPT 模型（真实 id/显示名/声明档位）；摘要「思考强度已重置为该模型 defaultEffort「low」」；「【写盘完成】… 自检：回读 JSON 与内存一致 = 是」；「已热生效：端点又改写了 1 处并同步了内存（epoch 1）；思考强度（low（private:示例私聊号））也已同步」；桥接磁盘 = 内存 = `{provider:local-codex-app-server, model:gpt-6-astra, reasoningEffort:low}` |
 | B `changes=0` 内存同步 | 先让桥接磁盘已是目标值，再跑同样的换模型 | 摘要「已热生效 … wrote:false —— 磁盘已由本工具写好」；桥接 `config.json` **mtime 不变**（没再写盘）；内存仍是 `gpt-6-astra/low`（changes=0 也同步，不残留旧值） |
-| C 会话显式清空（`null`） | 会话 1 → `e` → 选「留空 / 跟随」 | 「已热生效 … 思考强度（清空（private:1420193228））」；桥接内存/磁盘覆盖表里 `reasoningEffort` **字段不存在**（跟随全局） |
+| C 会话显式清空（`null`） | 会话 1 → `e` → 选「留空 / 跟随」 | 「已热生效 … 思考强度（清空（private:示例私聊号））」；桥接内存/磁盘覆盖表里 `reasoningEffort` **字段不存在**（跟随全局） |
 | D 全局显式清空 | 全局档位 → `e` → 「留空 / 跟随」 | 桥接磁盘 `dsh.reasoningEffort = ""`、内存 `""`（t5 的「显式未设置」哨兵），applied 回 `null`，TUI 回读一致 → 「已热生效」 |
 | E 全局换到真实模型（声明档位校验） | 全局 → `gpt-6.1-sol`（目录 default=low） | 摘要含 `dsh.provider/dsh.model/dsh.reasoningEffort` 三行；桥接磁盘=内存=`local-codex-app-server/gpt-6.1-sol/low`；「已热生效」 |
 | F 无 `defaultEffort` 的真实模型（继承/不残留） | 会话 2 → `minimax-cn/MiniMax-M3`（真实声明 `off/minimal/low/medium/high`、**无默认**） | 切模型摘要「该模型没有 defaultEffort ⇒ reasoningEffort 已留空/跟随（原档位「high」已清除，不残留旧模型的档位）」；档位菜单把「留空 / 跟随」标成当前项；POST 带 `reasoningEffort:null`；桥接内存/磁盘 `{provider:minimax-cn, model:MiniMax-M3}`（无 effort）；「已热生效 … 清空」 |
@@ -497,7 +497,7 @@ node scripts\model-tui.mjs --dry-run --input number --script keys.txt
 | 额度行显示「<显示名> 模型未配置额度查询」 | 当前会话实际用的 provider 没有额度查询能力（例如 `local-codex-app-server`）。这是能力说明，不是「余额为 0」。 |
 | 目录行显示「已降级：DSH 目录读取失败…」 | 桥接的 `GET /api/dsh/models` 读不到/404/超时，或桥接自己报了降级。先看括号里的原因：HTTP 404 = 桥接是旧版本（未加载 A① 路由，重启桥接即可）；ECONNREFUSED = 桥接没在跑；401/403 = 令牌来源见括号。此时菜单只剩 DeepSeek 兜底（标「兜底·未验证」），不空菜单、不静默。 |
 | 目录里的模型选不到 | 目录降级时菜单只保留 DeepSeek 家族（A⑤ 定稿），其它 provider 要等目录恢复（按 `r` 重试）；`--console-port` 指错了端口也会导致连不上。 |
-| 档位选了 medium/xhigh 却提示「未能热生效」 | 桥接版本问题：只有含 t5 兼容扩展的桥接才会按目标模型声明接受这些档位。配置已写盘，重启到新桥接后生效；**不要**手动把档位改成 high/max（本工具不会这么做）。 |
+| 档位选了 medium/xhigh 却提示「未能热生效」 | 检查目录是否变化、是否有旧会话继承了不兼容的值，以及桥接版本和权限；不要手动映射为 high/max。 |
 | 「实际模型」一直不变 | 脚注里有快照时间：列表重绘时按 `state/token-usage.jsonl` 的 mtime 自动重读，按 `r` 强制重读。若一直停在旧值，检查该文件有没有新记录（桥接侧要有人说话才会写）。 |
 | `config.json 已被其它进程修改，本次改动未写入` | 正常保护：控制台保存过、`switch-model.mjs` 跑过、或有人手改过。看备份 `*.bak-tui-*-conflict` 确认现状，重新打开本工具再做一次。 |
 | 写了之后没生效 | 先看摘要最后几行：**「已热生效」就不用做任何事**（下一条消息生效）；只有「未能热生效」才按 §6.2 处理（一般是 `restart.bat`）。 |
@@ -586,20 +586,19 @@ A③ 要求「只展示所选模型声明的档位」，而目录里真实存在
 档位校验、默认值与清空语义。本节记录**双方对齐的字段协议**，TUI 的 `endpointPatch()` /
 `expectedApplied()` / `hotApplyModel()` 就是按它实现的；`config.json` 结构不变（仍是既有字段）。
 
-### 11.2 请求（TUI → `POST /api/dsh/model`，只发本次真正改到的字段）
+### 11.2 请求（TUI → `POST /api/dsh/model`，全局按供应商与模型成对发送，会话按 key 局部更新）
 
 | 字段 | 取值 | 语义 |
 | --- | --- | --- |
 | `provider` / `model` | 非空字符串 | 换模型；省略 = 保持 |
-| `reasoningEffort`（全局） | 非空字符串 | 设值；桥接按**目标模型**真实目录声明校验（声明 efforts ⇒ 只收声明 id，大小写不敏感；无 reasoning 元数据 ⇒ 兼容旧 low/high/max；`efforts:[]` ⇒ 拒绝）；目录不可用/空 ⇒ 503 零写盘 |
+| `reasoningEffort`（全局） | 非空字符串 | 设值；桥接按**目标模型**真实目录声明校验（声明 efforts ⇒ 只收声明 id，大小写不敏感；仅确认旧协议且目标完全没有 reasoning 字段时兼容 low/high/max；`efforts:[]` ⇒ 拒绝）；目录不可用/空 ⇒ 503 零写盘 |
 | 同上 | **`null`** | **显式清空**：磁盘写 `dsh.reasoningEffort = ""`（显式未设置），内存 `""`，`applied` 回 `null`，下一条 `selectModel` 省略该档位；重启时不回退 max。**省略**才是「保持现值」 |
 | `modelOverrides[key].provider/model` | 非空字符串 | 该会话换模型 |
 | `modelOverrides[key].reasoningEffort` | 非空字符串 | 设值；目标模型 = patch 的 provider/model → 磁盘现有 override → 全局（同上校验） |
 | 同上 | **`null`** | **显式删除**该 key 的 `reasoningEffort`（留空/跟随全局）；磁盘/内存/`applied.modelOverrides` 里该字段都不存在（不会留 `"reasoningEffort": null`） |
 | `removeOverrides` | key 数组 | 「跟随全局」= 删整条（`provider/model/reasoningEffort` 一起没） |
 
-TUI 的规则：**换模型时一定显式发 `defaultEffort` 或 `null`**（无 default/无档位/兜底未验证都发 `null`），
-所以旧模型的档位不会被端点「省略 = 保持」的旧语义悄悄带过去；只改强度不换模型时只发改动的字段。
+TUI 在换模型时显式发送已确认的档位或 `null`；后者在会话中代表继承，必须与目标模型兼容。
 
 ### 11.3 回读（`applied`）与判定
 
@@ -607,18 +606,14 @@ TUI 的规则：**换模型时一定显式发 `defaultEffort` 或 `null`**（无
 - 本次发过 `reasoningEffort` 时，`applied.reasoningEffort` 必须一致（未设置回 `null`，`''` 也按清空处理）；
 - 端点返回 `applied.modelOverrides` 时，与内存快照逐字段同形比对（键排序；`null` 与字段缺失视为同义，
   但桥接实现本身不会留 null）；
-- 对得上才打印「已热生效」；端点说 `ok` 不算数。`wrote` / `changes` / `epoch` 原样写进摘要。
+- 对得上才打印「已热生效」；端点说 `ok` 不算数。摘要区分端点是否另写磁盘，显示返回的版本号。
 
 ### 11.4 边界（明确不做的）
 
 - **不过滤、不改名、不映射**：目录声明什么档位就显示什么、写什么、发什么；不会把 `medium` 改成 `high`
   或 `max`，也不会因为旧桥接不认就预过滤。
-- **`POST /api/dsh/effort` 不在本工具的使用范围**：那是控制台旧路由，仍只收 low/high/max；本工具一律走
-  `/api/dsh/model`。
-- **旧桥接（无 t5）**：`medium/xhigh/off` 与清空会被 400 拒绝。TUI 已先写盘，摘要会如实说「未能热生效」
-  并解释是桥接版本差异；重启到含 t1+t5 的桥接后按磁盘加载。**不要**手改档位名绕过。
-- **目录不可用**：读目录是「选模型/设档位」的前置；清空（`null`）不需要目录。目录不可用时 TUI 会退回
-  DeepSeek 兜底菜单，并按桥接的 fail-closed 语义如实报告热更新成败。
+- 控制台用 `POST /api/dsh/effort`，终端用 `POST /api/dsh/model`。两者都根据目标供应商与模型的目录校验。
+- **目录不可用**：TUI 仅提供只读参考。正式写盘前重新校验，失败不写盘、不热更新。
 - **生产状态（2026-10-17）**：真实 DSH 是 `http://127.0.0.1:19387`。真实目录已用桥接自己的
   `NodeApiClient` **只读**取回（`session/modelCatalog`：4 provider / 15 model，`local-codex-app-server`
   的 7 个 GPT 模型原样）。生产桥接（3100）仍跑旧代码、**未重启** ⇒ 3100 上 `GET /api/dsh/models`

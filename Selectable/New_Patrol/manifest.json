@@ -1,0 +1,11 @@
+{
+  "id": "new-patrol",
+  "displayName": "新巡逻",
+  "version": "0.1.0",
+  "description": "新巡逻周期机会调度与启停",
+  "requires": [],
+  "optional": [],
+  "requiresBase": [
+    "new-patrol"
+  ]
+}

@@ -11,6 +11,6 @@
     }
   },
   "dependencies": {
-    "@deepseek-ai/schemastery": "^3.18.1"
+    "qq-mode-schema-rc2": "npm:@deepseek-ai/schemastery@3.20.0"
   }
 }

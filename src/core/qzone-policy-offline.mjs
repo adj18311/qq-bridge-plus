@@ -125,6 +125,19 @@ function checkProbeState(state) {
   }
 }
 
+// How long a paused write/read direction waits before the recovery probe may run.
+//
+// WAS 24 HOURS. Lowered to 6 hours on the operator's ruling (2026-11-26) because the write
+// chain now upgrades "connection never established" to `network_unavailable`, which is an
+// IMMEDIATE_PAUSE. A brief Clash/NapCat restart therefore paused writes for a full day, and the
+// realistic symptom was "QQ 空间写不动了，要等一天" — a fail-safe that costs more than the failure
+// it protects against is a bug in the policy, not in the failure.
+//
+// 6h keeps the property that matters: the probe is never the first reaction to a failure. It
+// still requires the pause to have lasted, so a flapping gateway cannot be probed mid-crash,
+// and the probe itself must still succeed before the pause is cleared.
+const RECOVERY_PROBE_DELAY_MS = 6 * 60 * 60 * 1000;
+
 // The caller must persist the claim before issuing a probe. A claimed probe
 // left unresolved by a crash must not be reissued automatically.
 export function claimRecoveryProbe(state, options = {}) {
@@ -132,9 +145,11 @@ export function claimRecoveryProbe(state, options = {}) {
   if (!Number.isFinite(options.now)) throw new TypeError('invalid clock');
   const claimed = state.accessPaused && state.probe === 'waiting' && options.enabled === true &&
     options.serviceReady === true && options.activeTime === true && options.now >= state.pausedAt &&
-    options.now - state.pausedAt >= 86400000;
+    options.now - state.pausedAt >= RECOVERY_PROBE_DELAY_MS;
   return { claimed, state: claimed ? { ...state, probe: 'claimed' } : { ...state } };
 }
+
+export { RECOVERY_PROBE_DELAY_MS as _RECOVERY_PROBE_DELAY_MS };
 
 export function finishRecoveryProbe(state, outcome, { preserveWrite = false } = {}) {
   checkProbeState(state);

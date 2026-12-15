@@ -1,0 +1,78 @@
+<section id="section-diary" data-page="diary" class="card span-all">
+      <h2 data-note="控制台看不到日记内容">鱼缸日记</h2>
+      <div class="meta"><b>隐私红线：</b>这个页面只显示元数据（字节数 / 行数 / sha256 / 时间 / 今日写入次数 / 备份份数），<b>永远不显示日记正文</b>。日记全文只有用户本人在 QQ 里问 AI 时才可能看到，控制台、审计与日志都不含内容。设置写在 <code id="diaryConfigPath">state/diary-config.json</code>，保存后<b>立即生效</b>（不需要重启桥接）；已注册给 DSH 的工具 schema 保留了开关位，彻底从工具清单里消失要等下次重启 DSH。</div>
+
+      <div class="row" style="margin-top:10px">
+        <label style="flex:1">启用鱼缸日记</label><input type="checkbox" id="diaryEnabled" style="width:auto">
+        <span class="meta" style="flex:2">关闭后 AI 调任何日记工具都会被拒绝（diary-disabled），不写盘、不改计数。</span>
+      </div>
+
+      <details class="settings-group" open><summary>工具开关（关闭即刻对该工具返回 diary-disabled）</summary><div class="settings-content">
+        <div class="v2-tool-list">
+          <label class="v2-tool-item"><input type="checkbox" id="diaryToolRead"> <span><b>qq_diary_read</b><span class="meta">读取日记正文（只在用户本人要求时由 AI 复述）</span></span></label>
+          <label class="v2-tool-item"><input type="checkbox" id="diaryToolWrite"> <span><b>qq_diary_write</b><span class="meta">写入日记（全文替换 / 追加）</span></span></label>
+          <label class="v2-tool-item"><input type="checkbox" id="diaryToolEdit"> <span><b>qq_diary_edit</b><span class="meta">按行号或文本片段修改日记</span></span></label>
+          <label class="v2-tool-item"><input type="checkbox" id="diaryToolDelete"> <span><b>qq_diary_delete</b><span class="meta">删除日记（保留备份，可恢复）</span></span></label>
+        </div>
+      </div></details>
+
+      <details class="settings-group" open><summary>限额（保存后热生效；余额按北京时间每天 0 点重置）</summary><div class="settings-content">
+        <div class="row" style="margin-top:6px">
+          <label style="flex:1">单文件上限（字节）</label><input type="number" id="diaryMaxFileBytes" min="1024" step="1024" style="max-width:180px">
+          <span class="meta" style="flex:2">默认 10485760 = 10 MB</span>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <label style="flex:1">单次写入上限（字节）</label><input type="number" id="diaryMaxPayloadBytes" min="1" max="1000000" step="1" style="max-width:180px">
+          <span class="meta" style="flex:2" id="diaryPayloadHint">默认 1000000 字节（= 桥接 HTTP 请求体硬上限，且这是<b>包含 JSON 外壳在内</b>的整个请求体；外壳里的 key/which 也占地方，所以正文实际可用<b>约 999950 字节</b>——具体少几十字节，不是精确契约值。配得更大不会生效）</span>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <label style="flex:1">每日写入次数</label><input type="number" id="diaryDailyWrites" min="1" max="1000" style="max-width:180px">
+          <span class="meta" style="flex:2">默认 10 次 / 文件 / 天</span>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <label style="flex:1">备份保留份数</label><input type="number" id="diaryBackupKeep" min="1" max="200" style="max-width:180px">
+          <span class="meta" style="flex:2">默认 10 份 / 文件</span>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <button id="diaryConfigSave">保存设置</button>
+          <button id="diaryConfigReload" class="small">重新读取</button>
+          <span class="meta" id="diaryConfigMsg"></span>
+        </div>
+      </div></details>
+
+      <h3 class="usage-h3">当前状态（元数据）</h3>
+      <div class="overview-summary" id="diaryStatusCards">
+        <div class="metric"><span>笔记本</span><strong id="diaryNotebookBytes">—</strong><small id="diaryNotebookHint">读取中…</small></div>
+        <div class="metric"><span>私密日记</span><strong id="diaryPrivyBytes">—</strong><small id="diaryPrivyHint">读取中…</small></div>
+      </div>
+      <div class="tool-log-table" id="diaryStatusTable">加载中…</div>
+
+      <h3 class="usage-h3">备份</h3>
+      <div class="meta">恢复会把备份写回原文件，<b>算一次写入</b>（占用今日额度），且<b>恢复前会先备份当前版本</b>（当前日记本来就是空的时候没有内容可备份，这一步会跳过），所以恢复通常也可以反悔。</div>
+      <div class="row" style="margin-top:8px">
+        <button id="diaryBackupsRefresh" class="small">刷新备份列表</button>
+        <button id="diaryCleanup" class="small">清理旧备份（按保留份数）</button>
+        <span class="meta" id="diaryBackupMsg"></span>
+      </div>
+      <div class="tool-log-table" id="diaryBackupsTable">加载中…</div>
+
+      <h3 class="usage-h3">今日写入计数</h3>
+      <div class="row">
+        <button id="diaryResetUsage" class="small danger">重置今日计数</button>
+        <span class="meta" id="diaryResetMsg">重置会记一条审计（时间 / 操作 / 结果），但不会改动日记内容。</span>
+      </div>
+
+      <h3 class="usage-h3">最近审计</h3>
+      <div class="meta">只有时间、文件、操作、结果、字节数、sha256、备份 id —— 没有任何正文。</div>
+      <div class="row" style="margin-top:8px">
+        <label class="sr-only" for="diaryAuditLimit">审计条数</label>
+        <select id="diaryAuditLimit" style="width:120px">
+          <option value="20">最近 20 条</option>
+          <option value="50" selected>最近 50 条</option>
+          <option value="200">最近 200 条</option>
+        </select>
+        <button id="diaryAuditRefresh" class="small">刷新审计</button>
+        <span class="meta" id="diaryAuditMsg"></span>
+      </div>
+      <div class="tool-log-table" id="diaryAuditTable">加载中…</div>
+    </section>

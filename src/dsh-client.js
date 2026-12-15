@@ -270,9 +270,18 @@ export function controlBaselineInboxItems(frame, sessionId) {
 function wrapArgs(method, payload) {
   const endpoint = endpointOf(method);
   let body = payload ?? {};
-  // 新版 SessionPromptRequest 强制要求 requestId。
-  if (endpoint === 'session/prompt' && typeof body.requestId !== 'string') {
-    body = { ...body, requestId: randomUUID() };
+  if (endpoint === 'session/prompt') {
+    // 新版 SessionPromptRequest 强制要求 requestId。
+    if (typeof body.requestId !== 'string') body = { ...body, requestId: randomUUID() };
+    // 唤醒提示会在排队后重建。等文本全部组装完，再修复孤立的 UTF-16 代理项。
+    if (Array.isArray(body.content)) {
+      const content = body.content.map((part) => {
+        if (part?.type !== 'text' || typeof part.text !== 'string') return part;
+        const text = part.text.toWellFormed();
+        return text === part.text ? part : { ...part, text };
+      });
+      body = { ...body, content };
+    }
   }
   const wrapper = METHOD_ARG_WRAPPERS[endpoint];
   if (wrapper === null) return { args: {} };

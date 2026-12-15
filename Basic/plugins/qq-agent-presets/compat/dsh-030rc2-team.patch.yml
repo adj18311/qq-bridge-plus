@@ -1,0 +1,7 @@
+# Windows Desktop DSH 0.3.0-rc.2 only; not a generic bundle patch.
+- id: tool-agent-team
+  disabled: true
+- insert:
+    - id: qq-native-team-filter
+      name: qq-agent-presets/qq-native-team-filter-rc2.mjs
+      config: {}

@@ -44,7 +44,7 @@ export function parseRoleSections(text) {
   const sections = [];
   let current = null;
   for (const line of String(text ?? '').split('\n')) {
-    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    const heading = /^(#{1,6})\s+(.*?)\r?$/.exec(line);
     if (!heading) {
       if (!current) {
         current = { mode: 'all', heading: null, lines: [] };

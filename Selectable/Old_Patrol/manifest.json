@@ -1,0 +1,22 @@
+{
+  "id": "old-patrol",
+  "displayName": "旧巡逻",
+  "version": "0.1.0",
+  "requires": [],
+  "requiresBase": [],
+  "optional": [
+    "tieba",
+    "xiaoheihe"
+  ],
+  "promptHeadings": [
+    "【旧巡逻：QQ 回合内主动浏览】"
+  ],
+  "promptFragments": [
+    {
+      "path": "prompt/qq-chat-v2.yml",
+      "presets": [
+        "qq-chat-v2"
+      ]
+    }
+  ]
+}

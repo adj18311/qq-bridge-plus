@@ -15,9 +15,9 @@
  * apply 绝不因配置错误抛错（否则 loader 可能卸载钩子，反而回到“无门禁”）。
  *
  * 非目标：不注册任何工具、不发 QQ、不读 config/state、不实现额度逻辑（controller 在桥接侧）；
- * 本文件不含自动安装逻辑。仓库副本未被正式 profile 引用；但本机 desktop profile 已引用
- * C:\Users\user\.dsh\plugins\xhh-quota-guard\index.mjs 的旧安装副本（305 行，无 fallback），
- * 下一次 reload/restart 会加载旧代码。替换/验证旧副本不在本任务范围，需另行批准。
+ * 本文件不自动安装。早期测试环境的 desktop profile 曾引用下列旧安装副本：
+ * <DSH_HOME>/plugins/xhh-quota-guard/index.mjs（当时无 fallback）。
+ * 该历史记录不代表用户现状；部署时核对实际安装版本、路径及激活状态。
  *
  * **明确未覆盖（不得声称）**：
  *  · 插件文件不存在 / DSH loader 拒绝激活 / profile 未配置本插件时，插件内无法拦截——

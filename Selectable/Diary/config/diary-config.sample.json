@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "enabled": true,
+  "tools": { "read": true, "edit": true, "write": true, "delete": true },
+  "limits": {
+    "maxFileBytes": 10485760,
+    "maxPayloadBytes": 1000000,
+    "dailyWrites": 10,
+    "backupKeep": 10
+  }
+}

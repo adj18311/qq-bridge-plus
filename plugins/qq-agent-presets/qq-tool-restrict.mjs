@@ -15,7 +15,7 @@
 //   scripts/setup-dsh.mjs（或 dsh-super-injector 的 dev_heal_links）维护：
 //   不写死任何绝对路径，仓库搬家后重建链接即可。
 // 作用：
-//  1) 用 tools.restrict 把本地执行/文件类工具与开发工具从**工具清单**里隐藏（注册期）；
+//  1) 用 tools.restrict 隐藏继承的本地工具。RC2 还要过滤会话自己注册的桌面工具；
 //  2) 用 tools.guard 白名单兜底：任何不在允许范围内的工具，执行时一律拒绝。
 //  3) 小黑盒 MCP 只放行 12 个精确工具名（namespace xiaoheihe），不开放任意 MCP 前缀。
 //
@@ -161,6 +161,7 @@ const LOCAL_EXECUTION_TOOLS = [
 const KNOWN_DANGEROUS_GLOBAL_TOOLS = [
   // 本地执行面（见上）
   ...LOCAL_EXECUTION_TOOLS,
+
   // dsh-super-injector / 开发注入器（0.1.7-rc.2 实测注册的全局工具）
   // 说明：这些名字是**运行时**才出现的（注入即注册、卸载即消失），所以只能尽力 restrict；
   // 真正的边界是下面的执行期白名单。
@@ -185,7 +186,11 @@ const KNOWN_DANGEROUS_GLOBAL_TOOLS = [
 ]
 
 // 供 test-preset-local-tools.mjs 导入并与 DSH 真实工具名对账，避免两份名单漂移。
-export const RESTRICTED_TOOL_NAMES = Object.freeze([...KNOWN_DANGEROUS_GLOBAL_TOOLS])
+// ⚠️ 它的声明在下面（把 DESKTOP_TOOL_NAMES push 进 KNOWN_DANGEROUS_GLOBAL_TOOLS 之后）——
+// 2026-11-28 Codex 审查发现：原先在这里取快照，`Object.freeze([...])` 是浅拷贝，
+// 后面 push 进去的 9 个桌面名不会反映到这份导出上 ⇒ 导出名单缺 9 项，
+// 而测试正是靠它与真实限制集合对账的（那个对账于是形同虚设）。
+// 现在挪到 push 之后取值：仍是同一个 export const 数组 API，不改成 getter、不改导入方。
 
 // Older/optional bundles are not shipped in every desktop build. Keep their
 // restrictions for existing installs, but don't label absence as a spelling error.
@@ -214,19 +219,283 @@ export const OPTIONAL_RESTRICTED_TOOL_NAMES = Object.freeze([
   // 结论：走 optional。别的 DSH 构建 / 别的 Agent Teams 插件一旦注册它，这条限制**照常生效**；
   // 当前构建里它缺席时，不再被误报成「拼错假名」。删掉才是错的：那会拆掉真名出现时的回归网。
   'spawn_teammate',
+  // 2026-11-28：桌面 9 个裸名进 optional，**不是删掉**。
+  //
+  // 背景：这一轮把 DESKTOP_TOOL_NAMES 并进了 KNOWN_DANGEROUS_GLOBAL_TOOLS（老宿主兜底名单）。
+  // 而 dsh-click 已从本机卸载 ⇒ 这 9 个名字在当前部署里**没有任何包注册** ⇒
+  // `tools.restrict()` 对它们会抛错、被守卫的 try/catch 逐个吞掉。
+  //
+  // 为什么这不是问题：工具不存在时本来就无需隐藏它，抛错被吞掉正好是「无事可做」。
+  // 为什么要留在名单里：dsh-click 一旦被重新安装（或换用别的桌面插件注册同名工具），
+  // 这条限制**立刻生效**——那正是我们要的回归网。删掉才是错的。
+  //
+  // 判据（与上面 spawn_teammate 同一条）：它不在当前构建的工具包里，属于「可能不存在的
+  // 可选能力」，而不是「拼错的假名」。
+  ...['screen_shot', 'screen_read', 'screen_find', 'click', 'type', 'scroll', 'key', 'app_list', 'app_launch'],
 ])
 
 // 执行期白名单：不在这些范围内的工具一律拒绝。
-// 前缀覆盖 DSH MCP client 暴露的命名空间工具。
-const SAFE_PREFIXES = [
-  'mcp__snowluma__',
-  'mcp__snowluma-host__',
-  'mcp__web-search-safe__',
-]
+//
+// ⚠️ 前缀必须是**命名空间下的真实工具前缀**，不是命名空间本身。
+// 2026-11-28 收窄（Codex 审查发现的结构洞）：原先三条前缀分别是
+// 'mcp__snowluma__' / 'mcp__snowluma-host__' / 'mcp__web-search-safe__' ——
+// 等于「这三个 MCP 服务以后挂出来的任何工具都自动放行」。于是
+// mcp__snowluma__app_launch / mcp__snowluma-host__app_launch / mcp__snowluma__click
+// 这类名字能绕过桌面工具禁令（DESKTOP_EXACT 恒为空本来就是要一件都不给）。
+//
+// 当前**不可利用**（已核对：三个服务实际注册的工具都不含这类名字），但结构是洞：
+// snowluma 只要以后新增一个危险工具，就会被前缀自动塞进仿真会话的 schema，没人再复核。
+//
+// 收窄依据（逐条实测，不是猜的）：
+//   · snowluma      → 45 个工具（`grep -c "server.tool(" src/mcp-snowluma-safe.js` = 45，
+//                     与 SNOWLUMA_TOOL_NAMES 的条数一致），**全部**以 qq_ 开头（qq_send_message / qq_tieba_read /
+//                     qq_diary_* / qq_memory_* …）。仓库内全量搜索 mcp__snowluma__<x>，
+//                     非 qq_ 前缀的命中只有测试/文档里的反例名。
+//                     ⇒ 收窄为 'mcp__snowluma__qq_'。qq_ 本身就是这个服务的工具命名约定，
+//                     它是「命名空间内再一层」的边界，而不是任意字符串。
+//   · snowluma-host → 只有 snowluma_status 一个工具，**所以这里不用前缀、用精确名**
+//                     （见下方 SAFE_EXACT 里的 mcp__snowluma-host__snowluma_status）。
+//                     为什么不照搬 'mcp__snowluma-host__snowluma_'：这个命名空间历史上
+//                     恰好装过 start_snowluma / stop_snowluma（spawn launcher.bat / taskkill，
+//                     已移除，见 src/mcp-host-server.js:9）。前缀会把它将来「加回来」时
+//                     静默放行 —— 而那正是本文件最不想自动放行的一类能力（进程控制）。
+//                     精确名 + 一个工具，成本几乎为零，收益是这一类回归不可能静默通过。
+//   · web-search-safe → web_fetch / web_search 两个，同属「取网页正文」能力类。
+//                     ⇒ 收窄为 'mcp__web-search-safe__web_'：将来加 web_fetch_batch 之类
+//                     同能力工具可自动跟上，而任意新命名空间前缀仍被拒。
+// 代价（明确接受）：snowluma 若新增**不以 qq_ 开头**的工具，会被静默挡掉。
+// 这是本文件一贯的 fail-closed 口径 —— 挡掉的后果是「模型说没有这个工具」，
+// 而放过的后果是「群聊里能执行任意命令」，两者不对称。
+// ── 危险逻辑名：**不管挂哪个前缀**，一律拒绝 ────────────────────────────────────
+//
+// 为什么光收窄前缀不够（2026-11-28 实测，w-verify 复现）：
+//   'mcp__snowluma__' → 'mcp__snowluma__qq_' 只是把洞推后一格 ——
+//   实测 mcp__snowluma__qq_app_launch / mcp__web-search-safe__web_click 这类
+//   「前缀 + 命名空间约定 + 危险名」的拼接形态**仍然 18/45 全部放行**。
+// 前缀匹配永远能被「更长的假名」满足；唯一可靠的判据是**名字本身的语义**。
+// 所以这里先剥掉 MCP 命名空间与各服务自己的命名约定，再看剩下的逻辑名是不是危险动作。
+//
+// 判据顺序（在 allowed() 里）：**危险逻辑名 → 精确名白名单**。只有两段，**没有前缀层**
+// （命名空间级前缀放行已于 2026-11-28 全部退役）。危险名排最前，任何写法都覆盖不了它。
+// ⚠️ 如果你读到的旧注释还说「三段：…→ 前缀」，那是过期描述：前缀层已经不存在了，
+// 不是「还留着但排在后面」。
+//
+// 现在这 9 个名字在 DSH 里是**裸名全局工具**（dsh-click），并不真的出现在 MCP 命名空间下；
+// 这条仍然必要：它防的是「某天有人把它们包进某个 MCP 服务」这种回归 —— 那时前缀会
+// 自动放行，而本表不会。
+const DESKTOP_TOOL_NAMES = Object.freeze([
+  'screen_shot', 'screen_read', 'screen_find',
+  'click', 'type', 'scroll', 'key',
+  'app_list', 'app_launch',
+])
+// 各 MCP 服务自己的工具命名约定**词干**（命名空间内再一层）。剥掉它们才算「逻辑名」。
+// 注意这里存的是**词干**不是前缀字面量：分隔符可以是 _ 也可以是 -，而且可能叠多层。
+// t19 教训：t18 把这里写成带下划线的字面量 ['qq_','web_','snowluma_'] 并用 startsWith 匹配，
+// 于是「内层前缀自身用连字符」写成 qq- 时剥不掉 ——
+//   mcp__snowluma__qq_qq-app_launch → 剥命名空间 → qq_qq-app_launch → 剥 qq_ → qq-app_launch
+//   → 'qq-app_launch'.startsWith('qq_') === false ⇒ 停在 qqapplaunch ≠ applaunch ⇒ 漏。
+// 现在由 INNER_PREFIX_RE 统一处理分隔符，词表只回答「哪些词算约定前缀」。
+const NAMESPACE_INNER_PREFIX_WORDS = Object.freeze(['qq', 'web', 'snowluma'])
+// 词干后面必须跟「分隔符」或「直接跟字母」二选一：
+//   · [_-]+        —— 一个或多个 _ / -（t19 修的连字符形态，qq-app_launch）；
+//   · (?=[a-z])    —— **前瞻**，不消耗字符（t20 修的无分隔符粘连，webscreen_shot）。
+// 为什么前瞻而不是直接吃掉首字母：吃掉会把 screen_shot 变成 creen_shot，反而漏。
+// t20 教训（captain 独立探针实测）：只有 [_-]+ 时，「词干与工具名直接粘连」剥不掉 ——
+//   mcp__snowluma__qq_webscreen_shot → 剥命名空间 → qq_webscreen_shot → 剥 qq_ →
+//   webscreen_shot → 正则要求有分隔符 ⇒ 不匹配 ⇒ 停住 ⇒ key 'webscreenshot' ≠ 'screenshot' ⇒ 漏。
+//
+// 激进剥壳为什么安全：logicalToolName() **只用于危险名等值判定**，不用于白名单放行
+// （白名单走原始 name 的**精确名匹配**，前缀层已退役）。唯一风险是「把真实工具误判成危险名」，
+// 由 D 组 60 个真实工具的全量断言兜住。
+//
+// ⚠️ 停止判据（t20 定案，写在这里以免下一个人继续无限追）：
+//   剥壳在以下五维上已穷尽 ——
+//     ① 命名空间（mcp__<server>__，server 允许连字符）
+//     ② 层数（0~N 层，do-while 循环到不再变化）
+//     ③ 大小写（先 toLowerCase 归一）
+//     ④ 分隔符（_ / - / 多个 / **无**）
+//     ⑤ 前导下划线 / 连字符残留
+//   今后若还能构造出泄漏，必须**同时证明「该形态是服务端可能真实注册的」**才值得再修
+//   （判据：45 个真实声明里存在类似形态，或同类命名在其他 MCP 中被观察到）。
+//   纯粹为击败正则而构造的名字（零宽字符 U+200B、Unicode 同形字如 'сlick' 用西里尔 с 等）
+//   记为**已知理论边界**，不再投入 —— 它们要生效得先让服务端真的用它注册工具。
+const INNER_PREFIX_RE = new RegExp('^(?:' + NAMESPACE_INNER_PREFIX_WORDS.join('|') + ')(?:[_-]+|(?=[a-z]))')
+// 危险名的归一化键集合（去掉分隔符 + 小写）：判断用 DENY_KEY 而不是裸名等值，
+// 这样 app_launch / app-launch / app__launch / APP_LAUNCH 都命中同一格。
+const DENY_ALWAYS_BARE = new Set(DESKTOP_TOOL_NAMES)
+const DENY_ALWAYS_KEY = new Set(DESKTOP_TOOL_NAMES.map((n) => n.replace(/[^a-z0-9]/g, '')))
+
+// S3（t24）：把桌面 9 个裸名也并进**老宿主**的 restrict 兜底名单（KNOWN_DANGEROUS_GLOBAL_TOOLS）。
+// 为什么必须在这里补而不能写进那个数组字面量：ESM 没有提升，数组在 :161 求值时
+// DESKTOP_TOOL_NAMES（:275）还在 TDZ 里。所以改为在其定义之后原地 push ——
+// 仍是同一个 list 实例，apply() 里 `for (const name of KNOWN_DANGEROUS_GLOBAL_TOOLS)` 照常遍历到。
+// 为什么需要：以前只有「有 registry view」那条路径会 restrict 它们（因为 allowed() 返回 false）；
+// 老宿主走 else 分支、只 restrict 那个名单，于是桌面工具在**那种环境里仍留在 schema**。
+// 本文件开头写着「必须同时出现在 restrict 名单里」，桌面工具不该是例外。
+for (const toolName of DESKTOP_TOOL_NAMES) KNOWN_DANGEROUS_GLOBAL_TOOLS.push(toolName)
+
+/**
+ * 老宿主（无 registry view）实际会 restrict 的完整名单 —— **快照必须在这里取**。
+ *
+ * 为什么不能在上面（KNOWN_DANGEROUS_GLOBAL_TOOLS 字面量之后）立刻取：
+ * 那时桌面 9 个还没 push 进来，`Object.freeze([...])` 是浅拷贝，之后 push 不会反映过去。
+ * 症状很隐蔽：apply() 里的 `for (const name of KNOWN_DANGEROUS_GLOBAL_TOOLS)` 照常遍历到 9 项
+ * （因为它读的是原数组），但导出给测试对账的这份快照少 9 项 ⇒ 「导出名单与真实限制集合一致」
+ * 这个契约是假的，而测试恰恰依赖它对账（对账永远是瞎的）。
+ *
+ * 保持 export const 数组 API（不改成 getter / 不改 export let）：调用方按值导入即可，
+ * 名单在模块求值时就已定型，没有运行期动态变更的需求。
+ */
+export const RESTRICTED_TOOL_NAMES = Object.freeze([...KNOWN_DANGEROUS_GLOBAL_TOOLS])
+
+/**
+ * 把一个工具名剥成「逻辑名」，用于危险名判定。
+ *
+ * 2026-11-28 第二轮（w-verify 独立验证发现的残余绕过）：第一版**只剥一层**，于是
+ *   mcp__snowluma__qq_qq_app_launch      → 剥一层后剩 qq_app_launch（≠ app_launch）⇒ 放行
+ *   mcp__web-search-safe__web_web_click  → 剥一层后剩 web_click（≠ click）⇒ 放行
+ * 前缀匹配天生能被「再叠一层」满足，所以剥壳必须**穷尽**，不能只剥一次。
+ *
+ * 现在的规则（顺序无关，循环到不再变化为止）：
+ *   1) 先统一小写 —— 旧版大小写敏感，qq_App_Launch / qq_APP_LAUNCH 都能过；
+ *   2) 反复剥 MCP 命名空间 mcp__<server>__（不止一层：mcp__a__mcp__b__x）；
+ *   3) 反复剥各服务的命名约定前缀 qq_ / web_ / snowluma_（不止一层）；
+ *   4) 顺带剥剥剩下的前导下划线（mcp__snowluma__qq__app_launch 这种双下划线残留）。
+ * 最后再与 DESKTOP_TOOL_NAMES 做**去分隔符后的等值比较**（见 normalizeToolKey），
+ * 这样 app_launch / app-launch / app__launch / appLaunch 都归一到同一个键。
+ *
+ * 为什么不直接「包含危险动词就算危险」（更严的做法）：会误伤真实工具名。
+ * 例如将来某个服务注册 content_type，按「包含 type」判就会挡掉一个正常工具 ——
+ * 那是 blocker 级误伤。等值比较的误伤面为零，而穷尽剥壳已经把「叠前缀」这条路走死。
+ */
+function logicalToolName(name) {
+  let current = String(name ?? '').toLowerCase()
+  let previous
+  do {
+    previous = current
+    // ① 剥 MCP 命名空间（mcp__<server>__<tool>）；server 段允许连字符（web-search-safe）。
+    const ns = /^mcp__[a-z0-9-]+__([\s\S]+)$/.exec(current)
+    if (ns) current = ns[1]
+    // ② 剥一层命名约定前缀。分隔符 _ 和 - 都算（一个或多个），多层的由外层 do-while 继续剥。
+    //    必须用正则而不是 startsWith('qq_')：后者只认下划线，'qq-app_launch' 剥不掉。
+    const inner = INNER_PREFIX_RE.exec(current)
+    if (inner && current.length > inner[0].length) current = current.slice(inner[0].length)
+    // ③ 剥残留的前导分隔符（叠前缀后常见：qq__app_launch → _app_launch → app_launch）。
+    while (current.startsWith('_') || current.startsWith('-')) current = current.slice(1)
+  } while (current !== previous)
+  return current
+}
+
+/**
+ * 危险名的归一化键：去掉所有非字母数字并小写。
+ * app_launch / app-launch / app__launch / App-Launch → applau nch（同一个键）。
+ * 只用于「等值」判定，不做包含匹配 —— 包含匹配会误伤 content_type 这类真实工具。
+ */
+function normalizeToolKey(name) {
+  return String(name ?? '').toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
+// ── snowluma 工具白名单：**独立审核并固定**的 45 个精确名 ────────────────────────
+//
+// 为什么从前缀放行改成精确枚举（Codex 审查，2026-11-28）：
+//   前缀 'mcp__snowluma__qq_' 等价于「这个服务以后挂出来的任何 qq_* 工具都自动放行」。
+//   实测反例：mcp__snowluma__qq_execute_command / qq_run_command / qq_shell / qq_spawn /
+//   qq_write_file / qq_read_file / qq_eval / qq_download / qq_upload / qq_http_request
+//   —— 这些名字现实中不存在，但**不在黑名单里不等于安全**：前缀会把它们放进来。
+//   前四轮我们做的都是「把已知 9 个危险名的写法穷尽」，能力级白名单这一层根本没建。
+//
+// ⚠️ 为什么是**写死常量**而不是运行时从 src/mcp-snowluma-safe.js 抽取（重要）：
+//   Codex 的原话：「精确名称必须是独立审核并固定的允许集，**不能在运行时从服务自身
+//   自动信任**」。运行时抽取 = 让服务自己声明自己可以被信任：上游一旦被投毒、
+//   或某个依赖更新往 mcp-snowluma-safe.js 里加了 qq_execute_command，守卫会自动把它
+//   加进白名单 —— 安全问题变成「自动信任」，比黑名单更糟。
+//   生成式（脚本产出 + --check）同理：只要还能「一键重新生成」，投毒后跑一次就自愈。
+//   所以：**允许集写死在这里，任何变化都必须过人眼**。
+//
+// 与源码的一致性由测试守护（scripts/test-preset-local-tools.mjs 的「分歧检测」）：
+//   测试从 src/mcp-snowluma-safe.js 抽实际声明的名字，与本常量排序比对；不一致就红。
+//   三种情况都会被逮住，且都需要人工决定：
+//     · 上游新增工具     → 红 → 人工决定「加进白名单」还是「不加」
+//     · 上游删除/改名     → 红 → 人工同步
+//     · 供应链投毒       → 红 → 人工发现「为什么突然多了个 qq_execute_command」
+//   **不允许自动同步**。测试是审计工具，可以读源码；守卫是运行时，只认这份常量。
+//
+// ⚠️ 边界（Codex 提醒，必须写明）：**本白名单只约束工具名集合，不约束工具行为**。
+//   它保证「名字在这 45 个里」，不保证「这 45 个的行为没变」。例如 qq_send_image 若哪天
+//   参数扩权到能读任意本地文件，名字没变、白名单照样放行 —— 那类风险需要**独立的行为审计**
+//   （参数 schema、调用链、端点实现），不在本文件的职责范围内。
+//   同理，同名实现被替换（供应链投毒改的是函数体而非名字）也不会被名称名单阻止。
+//
+// 名单来源：src/mcp-snowluma-safe.js 的 45 处 server.tool('qq_…')，2026-11-28 人工逐条核对
+// （全部是 QQ 桥接动作：发消息/读消息/贴吧/日记/记忆/黑话/表情/唤醒配置，无一条是
+// 本地执行、文件读写、进程控制或网络请求）。
+export const SNOWLUMA_TOOL_NAMES = Object.freeze([
+  'qq_collect_sticker',
+  'qq_diary_delete',
+  'qq_diary_edit',
+  'qq_diary_read',
+  'qq_diary_write',
+  'qq_get_active_members',
+  'qq_get_forward_msg',
+  'qq_get_group_history',
+  'qq_get_group_members',
+  'qq_get_message_detail',
+  'qq_get_message_images',
+  'qq_get_my_recent_messages',
+  'qq_get_prompt',
+  'qq_get_recent_messages',
+  'qq_get_self_image',
+  'qq_get_sticker_image',
+  'qq_get_unread_messages',
+  'qq_list_groups',
+  'qq_list_stickers',
+  'qq_list_voices',
+  'qq_mark_read',
+  'qq_memory_append',
+  'qq_memory_clear',
+  'qq_memory_query',
+  'qq_memory_remove',
+  'qq_reply',
+  'qq_report_feedback',
+  'qq_send_burst',
+  'qq_send_group_message',
+  'qq_send_image',
+  'qq_send_message',
+  'qq_send_poke',
+  'qq_send_private_message',
+  'qq_send_sticker',
+  'qq_send_voice',
+  'qq_set_sticker_remark',
+  'qq_set_wake_config',
+  'qq_slang_query',
+  'qq_slang_submit',
+  'qq_social_state',
+  'qq_status',
+  'qq_sticker_note',
+  'qq_tieba_list',
+  'qq_tieba_read',
+  'qq_wait_for_messages',
+])
+const SNOWLUMA_EXACT = new Set(SNOWLUMA_TOOL_NAMES.map((tool) => `mcp__snowluma__${tool}`))
+
+// ── web-search-safe 工具白名单：**2 个精确名**（同一轮改的，理由同 snowluma）─────────
+// 实测反例：mcp__web-search-safe__web_execute_command / web_shell / web_write_file /
+// web_download 在旧前缀 'mcp__web-search-safe__web_' 下**全部 ALLOWED** —— 与 snowluma 同一类洞。
+// 只有 2 个真实工具，改精确名的成本几乎为零，所以本轮一并做掉（captain 裁定）。
+// 它们都是只读抓取（SSRF 由 src/safe-fetch.js 在实现层挡）。
+export const WEB_SEARCH_TOOL_NAMES = Object.freeze(['web_fetch', 'web_search'])
+const WEB_SEARCH_EXACT = new Set(WEB_SEARCH_TOOL_NAMES.map((tool) => `mcp__web-search-safe__${tool}`))
+
+// ⚠️ 已**没有**任何命名空间级前缀放行（SAFE_PREFIXES 退役）。
+// 为什么彻底不留一条：只要存在「前缀 → 整段放行」，就存在「服务以后新增的能力自动进来」；
+// 前四轮都在修「已知名字的写法穷尽」，那一层留着就等于洞还开着。
+// 现在三个 MCP 命名空间全是精确名：xiaoheihe 12 / snowluma 45 / web-search-safe 2。
 
 // ── 小黑盒（Xiaoheihe）MCP：namespace 固定 xiaoheihe，白名单精确到 12 个工具名 ──────
 //
-// 为什么是**逐名精确白名单**，而不是再加一个 MCP 前缀（与上面三个 snowluma 前缀不同）：
+// 为什么是**逐名精确白名单**，而不是一个 MCP 前缀：
+// （注：snowluma / web-search-safe 曾经也是前缀放行，2026-11-28 已全部改成精确名——
+//  本条理由当时只写给了小黑盒，现在对三个命名空间同样成立。）
 //   1) 需求是「12 个工具」，不是「小黑盒命名空间下的一切」；前缀放行等于把该服务以后
 //      新增/改名出来的任何能力（账号、上传、删除……）自动塞进仿真会话的 schema，
 //      而没有人再复核一次。
@@ -253,13 +522,13 @@ const XIAOHEIHE_EXACT = new Set(XIAOHEIHE_TOOL_NAMES.map((tool) => `mcp__xiaohei
 // 2026-10-08 追加贴吧只读工具（桥接侧 /api/socialV2/tieba/bar 与 /api/socialV2/tieba/thread，
 // MCP 注册在 snowluma-safe）：它们在模型 schema 里的实际名字是
 // `mcp__snowluma__qq_tieba_list` / `mcp__snowluma__qq_tieba_read`，
-// **本来就被上面 SAFE_PREFIXES 的 'mcp__snowluma__' 覆盖**；这里再按逻辑名显式列一份，
+// 本来就被 snowluma 的精确名白名单覆盖；这里再按逻辑名显式列一份，
 // 一是让"放行了哪些 QQ 工具"在守卫里能一眼看全（不必靠前缀反推），
 // 二是万一它们哪天改由 preset 自己注册成 scoped 工具（裸名，如 todo_write），
 // 也不会被这条 fail-closed 白名单误拒。两个名字都是只读查询，无需额外收紧。
 //
 // 2026-10-08 再追加发图片工具 `qq_send_image`（桥接侧 /api/socialV2/send-image，MCP 注册在
-// snowluma-safe，schema 名 `mcp__snowluma__qq_send_image`，同样已被前缀覆盖）。
+// snowluma-safe，schema 名 `mcp__snowluma__qq_send_image`，同样已被 SNOWLUMA_TOOL_NAMES 覆盖）。
 // 为什么是**执行期放行名单（SAFE_EXACT）**而不是 restrict/隐藏名单：它是一个正常的 QQ 动作，
 // 仿真会话本来就该能用；真正的边界在另一端——图床白名单（只允许贴吧图床）、单张 ≤4MiB、
 // 目标会话白名单与发送频率上限，全部由桥接在执行时把关。把它加进 restrict 名单会让
@@ -267,8 +536,8 @@ const XIAOHEIHE_EXACT = new Set(XIAOHEIHE_TOOL_NAMES.map((tool) => `mcp__xiaohei
 //
 // 2026-10-25 再追加 Fish Diary 的 4 个日记工具：qq_diary_read / qq_diary_edit /
 // qq_diary_write / qq_diary_delete（桥接侧 /api/socialV2/diary/*，MCP 注册在
-// snowluma-safe，schema 名 `mcp__snowluma__qq_diary_*`，**本来就被 SAFE_PREFIXES
-// 的 'mcp__snowluma__' 覆盖**）。这里仍按逻辑名显式列一份，理由同上：一眼看全
+// snowluma-safe，schema 名 `mcp__snowluma__qq_diary_*`，本来就被
+// SNOWLUMA_TOOL_NAMES 覆盖）。这里仍按逻辑名显式列一份，理由同上：一眼看全
 // 「放行了哪些 QQ 工具」，且万一它们改由 preset 注册成裸名也不会被误拒。
 // 为什么是执行期放行名单（SAFE_EXACT）而不是 restrict/隐藏名单：写日记是仿真会话
 // 本来就该有的正常动作；真正的边界在桥接与存储层——每文件每北京自然日 10 次写、
@@ -278,6 +547,10 @@ const XIAOHEIHE_EXACT = new Set(XIAOHEIHE_TOOL_NAMES.map((tool) => `mcp__xiaohei
 const SAFE_EXACT = new Set([
   'ask_user_question',
   'todo_write',
+  // snowluma-host 命名空间下的唯一工具（见上方 SNOWLUMA_TOOL_NAMES 的说明）。
+  // 用精确名而不是前缀：这个命名空间历史上装过 start_snowluma / stop_snowluma，
+  // 前缀会把「加回来」这件事静默放行，而进程控制是 QQ 会话绝不该有的能力。
+  'mcp__snowluma-host__snowluma_status',
   'qq_tieba_list',
   'qq_tieba_read',
   'qq_send_image',
@@ -287,34 +560,45 @@ const SAFE_EXACT = new Set([
   'qq_diary_delete',
 ])
 
-// ── 桌面操作（dsh-click 0.3.27）：9 个工具名逐条放行 ────────────────────────────
+// ── 桌面操作（dsh-click 0.3.27 的 9 个裸名工具）：**一个都不放行** ────────────────
+//
+// 这个小标题以前写的是「9 个工具名逐条放行」，与下面「⚠️ 这个集合故意为空」
+// 直接自相矛盾 —— 读注释的人会以为桌面工具是放行的，从而不去查真正的拒绝点。
+// 现在的真相（两处，缺一不可）：
+//   ① 本集合 DESKTOP_EXACT 恒为空 —— 一个桌面工具都不在「精确放行」名单里；
+//   ② 更关键的是 DENY_ALWAYS_BARE / DESKTOP_TOOL_NAMES（见文件上方的危险名区块）：
+//      这 9 个**逻辑名**是拒绝优先的，任何 MCP 前缀都盖不过它。
+// 也就是说：即使将来某个 MCP 服务把它们包成 mcp__x__app_launch，也照样被拒。
 //
 // 为什么是逐名而不是加前缀：dsh-click 注册的是**裸名全局工具**
 // （screen_shot / screen_read / screen_find / click / type / scroll / key /
 // app_list / app_launch），没有 namespace 前缀可用，只能按名放行。
 //
-// 与 SAFE_EXACT 分开、不并进去，是因为这 9 个是**能改机器状态**的工具
-// （click/type/scroll/key/app_launch 都会真正动鼠标键盘、拉进程），
-// 和 ask_user_question / todo_write 这种纯模型侧工具不是一个风险档。
-// 单独成集便于整体关掉（把下面这个 Set 清空即可），也便于 console/审计
-// 一眼看出「这台机器上的 QQ 会话现在有没有手的权限」。
+// ⚠️ 这个集合**故意为空**：QQ 会话不给任何桌面操作能力。
 //
-// 授权口径：DSH 侧 dsh-click 的 requireApproval 已在 profile 的
-// cordis.patch.yml 里关掉（QQ 会话没有审批 UI，开着会挂住等一个永远
-// 不会有人点的弹窗），但 staleCheckPixels / staleCheckTree /
-// maxObservationAgeMs 全部保留 —— 动手前仍要比对观察快照是否过期，
-// 不许拿十秒前的截图点现在的位置。
-const DESKTOP_EXACT = new Set([
-  'screen_shot',
-  'screen_read',
-  'screen_find',
-  'click',
-  'type',
-  'scroll',
-  'key',
-  'app_list',
-  'app_launch',
-])
+// 为什么整个关掉（2026-11-28 定案）：
+//   1. 这 9 个工具能真改机器状态 —— click/type/scroll/key/app_launch 都会动
+//      鼠标键盘、拉进程；其中 **app_launch 接受完整可执行路径 + 参数**
+//      （dsh-click-helper.ps1 对含 \ / .exe 的 name 直接 Start-Process），
+//      等价于任意命令执行，与 RULES 第 1 条「agent 执行不了命令」直接冲突。
+//   2. 唯一想过要拦住它的地方是 persona 第 18 条「只在管理员私聊里」那段
+//      提示词 —— 但**代码层零拦截**：本文件的 guard 只看工具名不看会话，
+//      而 reserved2 下 owner 私聊与群聊用的是同一个 qq-chat-v2 preset，
+//      按会话区分做不到。于是 3 个白名单群里任何人说一句就能触达。
+//   3. 本该兜底的审批闸也是关的（profile 的 requireApproval:false —— QQ 会话
+//      没有审批 UI，开着会挂住等一个永远没人点的弹窗）。
+//
+// ⚠️ 想让 AI 操作电脑，**唯一**的办法是把 @local/dsh-computer-use 加回
+// dsh.profile.bundles —— 桌面工具是 **profile 级**能力，与 preset / 会话 / 模式都无关。
+// 这一点曾经在这里写错（说「走 closed-agent 就行」）：closed-agent 用的是**同一个 DSH 实例、
+// 同一个 profile**，所以它同样没有这些工具。实测四个 profile（acp/desktop/headless/web）
+// 的 bundles 全都不含 @local/dsh-computer-use ⇒ 切 closed-agent 不会带来任何桌面能力。
+// 加回 profile 是全局决定（会让**所有**会话都有桌面工具），请先读 RULES.md 再动。
+//
+// 留空而不是删掉常量，是为了让「这台机器上的 QQ 会话有没有手的权限」这个问题
+// 在这里就能一眼回答；将来若要按会话精细放行，也应该先补会话级门禁，
+// 而不是把这个 Set 填回去。
+const DESKTOP_EXACT = new Set([])
 
 // ── QQ 空间（qzone-safe 插件）：**只放行 3 个只读工具** ──────────────────────────
 //
@@ -368,6 +652,84 @@ const QZONE_WRITE_EXACT = new Set([
   'qzone_like',
 ])
 
+// RC2 的 CUA 提供程序在每个 Agent 自己的作用域 include()，晚于继承过滤。
+// 只在 QQ 预设过滤该入口。保留 DSH 的实时查询以及 ToolStep 使用的定义对象身份。
+const CUA_PROGRAM = 'cua_run_code';
+function qqToolView(root) {
+  let source;
+  return {
+    register() { throw new Error('Register QQ tools through ctx.tools.register()'); },
+    include(registry) {
+      if (source) throw new Error('QQ tool view already has a source');
+      source = registry;
+      return () => { if (source === registry) source = undefined; };
+    },
+    get(name, scope) {
+      if (name === CUA_PROGRAM || root?.ready === false) return undefined;
+      if (root?.program) return name === root.program.name ? root.program : undefined;
+      return source?.get(name, scope);
+    },
+    getAll(scope) {
+      if (root?.ready === false) return [];
+      if (root?.program) return [root.program];
+      return source?.getAll(scope).filter(tool => tool.name !== CUA_PROGRAM) ?? [];
+    },
+  };
+}
+
+// RC2 的可选 PTC 模式把绑定写进 tools:sdk 的两个类型表。只处理该工具的顶层成员，
+// 不替换用户文本、其他工具的同名参数或普通会话的提示。默认原生模式没有这个段。
+function withoutCuaBinding(text) {
+  if (!text.includes(CUA_PROGRAM)) return text;
+  return text.replace(/^interface Tool(?:Args|Output)Map \{\n[\s\S]*?^\}/gm, block => {
+    const lines = block.split('\n');
+    const member = lines.findIndex(line => line.startsWith('  ' + CUA_PROGRAM + ':'));
+    if (member < 1) return block;
+    const start = lines[member - 1].startsWith('  /**') ? member - 1 : member;
+    let end = member + 1;
+    while (lines[end]?.startsWith('    ') || lines[end]?.startsWith('  }')) end++;
+    lines.splice(start, end - start);
+    return lines.join(lines.length === 2 ? '' : '\n');
+  });
+}
+
+function installQqToolView(ctx, restricted, root) {
+  if (typeof ctx.tools.setRoot !== 'function' || typeof ctx.tools.setHosts !== 'function'
+      || typeof ctx.tools.view === 'function') return;
+
+  // RC2 允许预先拒绝尚未注册的名字。若误挂在全局，这里会直接拒绝安装。
+  if (!restricted.has(CUA_PROGRAM)) {
+    restricted.add(CUA_PROGRAM);
+    ctx.tools.restrict({ deny: [CUA_PROGRAM] });
+  }
+  if (ctx.get('execHosts')) {
+    // 桌面版要让执行宿主继续包装工具、选择执行目标。QQ 原生视图放在它下方。
+    ctx.tools.setRoot(qqToolView(root));
+  } else {
+    // 独立 SDK 没有执行宿主。只叠加可卸载的视图，跟随原注册表卸载、重载。
+    let unmount = ctx.tools.setHosts(qqToolView());
+    ctx.inject(['execHosts'], () => {
+      if (!unmount) return;
+      // 执行宿主稍后加载时，先就位新的过滤层，再撤掉临时视图。
+      ctx.tools.setRoot(qqToolView(root));
+      unmount();
+      unmount = undefined;
+    });
+  }
+
+  // CUA 的操作说明是单独注册的系统段。返回空文本也能撤销旧会话已接收的说明。
+  // 保留宿主的退役通知和所有其他段，监听器随当前预设一起卸载。
+  ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
+    const result = await next();
+    for (const section of result.sections) {
+      if (section.retire) continue;
+      if (section.name === 'computer-use:dsh-cua') section.text = '';
+      if (section.name === 'tools:sdk') section.text = withoutCuaBinding(section.text);
+    }
+    return result;
+  });
+}
+
 export function apply(ctx) {
   // 1) 把已知危险全局工具从 schema 隐藏（restrict 只影响继承的全局层，
   //    不会误删 preset 自己注册的 scoped 工具）。
@@ -380,48 +742,102 @@ export function apply(ctx) {
   // 因此本名单主要防的是"别的 composition 把它们注册进全局层"这种回归，
   // 以及 MCP 之外的宿主工具（plugin-guard / cordis 检查工具等）。
   // 小黑盒只按 12 个精确工具名放行：绝不能退化成对 mcp__xiaoheihe__ 的前缀放行。
-  const allowed = (name) => SAFE_EXACT.has(name)
-    || DESKTOP_EXACT.has(name)
-    || XIAOHEIHE_EXACT.has(name)
-    || QZONE_READ_ONLY_EXACT.has(name)
-    || QZONE_WRITE_EXACT.has(name)
-    || SAFE_PREFIXES.some((prefix) => name.startsWith(prefix));
-  if (typeof ctx.tools.view === 'function' && typeof ctx.on === 'function') {
-    // 0.2.1 loads some global tools after the shared preset tree starts. A
-    // failed "unknown name" restriction does not cover a later registration.
-    const restricted = new Set();
-    let refreshing = false;
-    let pending = false;
-    const refresh = () => {
-      if (refreshing) { pending = true; return; }
+  // DESKTOP_EXACT 恒为空（见上方说明）：桌面操作能力整体不给 QQ 会话。
+  // 保留这一行是为了让「曾经有、现在没了」在 diff 里可读；不要重新填回内容。
+  // 判据顺序是**安全性关键**，不要重排（只有两段，没有前缀层）：
+  //   ① 危险逻辑名先拒 —— 任何写法都覆盖不了它（见 DESKTOP_TOOL_NAMES 的说明）；
+  //   ② 再走**精确名**白名单（SNOWLUMA_EXACT / WEB_SEARCH_EXACT / XIAOHEIHE_EXACT / SAFE_EXACT …）。
+  // 旧注释写着「③ 最后才是前缀」——那是过期描述：命名空间前缀放行已退役，不是排到了后面。
+  // 旧顺序把前缀放最前，于是 mcp__snowluma__app_launch 靠「命名空间对得上」直接放行，
+  // 而 DESKTOP_EXACT 恒为空这件事就完全失去意义。
+  const allowed = (name) => {
+    const logical = logicalToolName(name);
+    // 三种命中都算危险：归一化键（去分隔符/小写）、剥壳后的裸名、以及完全相等（兜底）。
+    // 归一化键这条是第二轮补的：它把 app__launch / App-Launch 这种「换个分隔符/大小写」
+    // 的写法也归到同一个格子，而不会像「包含动词」那样误伤 content_type。
+    if (DENY_ALWAYS_KEY.has(normalizeToolKey(logical))
+      || DENY_ALWAYS_KEY.has(normalizeToolKey(name))
+      || DENY_ALWAYS_BARE.has(logical)
+      || DESKTOP_EXACT.has(logical)
+      || DESKTOP_EXACT.has(name)) return false;
+    return SAFE_EXACT.has(name)
+      // DESKTOP_EXACT 不再在这里出现：上面已经用「危险逻辑名」判过并 return false，
+      // 留一行 `|| DESKTOP_EXACT.has(name)` 会是永远走不到的死代码（它恒为空集）。
+      || XIAOHEIHE_EXACT.has(name)
+      // snowluma 与 web-search-safe 都是**精确名**白名单（不再有命名空间前缀放行）。
+      // 名单写死在文件里、人工审核；与源码的差异由测试报警，不自动同步。
+      || SNOWLUMA_EXACT.has(name)
+      || WEB_SEARCH_EXACT.has(name)
+      || QZONE_READ_ONLY_EXACT.has(name)
+      || QZONE_WRITE_EXACT.has(name)
+  };
+  // Legacy view gives inherited names. RC2 getAll() without a scope enumerates
+  // global definitions. restrict() still acts only on inheritance in THIS
+  // preset: it does not remove local contributions. Never mask the PTC entry.
+  const root = { ready: false, program: undefined };
+  const inheritedNames = () => {
+    if (typeof ctx.tools.view === 'function') {
+      return [...ctx.tools.view().restrictableNames];
+    }
+    if (typeof ctx.tools.getAll === 'function') {
+      const entries = ctx.tools.getAll();
+      if (!Array.isArray(entries)) throw new TypeError('Invalid tools.getAll() result');
+      // PTC 只公开 run_code。保留原入口，交给外层执行宿主包装，不把绑定展开为独立工具。
+      const program = entries.length === 1 && entries[0]?.name === 'run_code' ? entries[0] : undefined;
+      root.program = program?.origin ?? program;
+      return Array.from(entries, (tool) => tool?.name);
+    }
+    return KNOWN_DANGEROUS_GLOBAL_TOOLS;
+  };
+  const restricted = new Set();
+  let refreshing = false;
+  let pending = false;
+  const refresh = () => {
+    if (refreshing) { pending = true; return; }
+    refreshing = true;
+    try {
+      let changed;
       do {
         pending = false;
-        refreshing = true;
+        changed = false;
+        let names;
         try {
-          for (const name of ctx.tools.view().restrictableNames) {
-            if (allowed(name) || restricted.has(name)) continue;
-            // restrict() itself emits tools/change; record before calling it.
-            restricted.add(name);
-            ctx.tools.restrict({ deny: [name] });
+          names = inheritedNames();
+          if (names.some((name) => typeof name !== 'string' || !name)) {
+            throw new TypeError('Invalid inherited tool name');
           }
-        } finally { refreshing = false; }
-      } while (pending);
-    };
-    ctx.on('tools/change', refresh, { global: true });
-    refresh();
-  } else {
-    // Earlier hosts without the registry view keep the established deny list.
-    for (const name of KNOWN_DANGEROUS_GLOBAL_TOOLS) {
-      try { ctx.tools.restrict({ deny: [name] }) }
-      catch (error) { console.error(`[qq-tool-restrict] skip restrict ${name}: ${error?.message ?? error}`) }
-    }
-  }
+          root.ready = true;
+        } catch (error) {
+          root.ready = false;
+          root.program = undefined;
+          // RC2 emits tools/change when the selected root is unloaded. With
+          // no registry there is nothing to restrict. The guard stays active
+          // and a new root emits tools/change again when it becomes available.
+          if (error?.code === 'TOOL_REGISTRY_UNAVAILABLE' && typeof ctx.tools?.getAll === 'function'
+              && typeof ctx.tools?.view !== 'function') return;
+          // Keep the conservative fallback for legacy hosts and other errors.
+          names = KNOWN_DANGEROUS_GLOBAL_TOOLS;
+        }
+        for (const name of names) {
+          if (name === 'run_code' || allowed(name) || restricted.has(name)) continue;
+          try {
+            ctx.tools.restrict({ deny: [name] });
+            restricted.add(name);
+            changed = true;
+          } catch {
+            // A legacy host may not yet know this name. Do not cache failure.
+            console.error('[qq-tool-restrict] inherited tool restriction unavailable');
+          }
+        }
+      } while (pending && changed);
+    } finally { refreshing = false; }
+  };
 
   // 2) 执行期白名单：任何不在允许范围内的工具调用都会被拒绝。
   ctx.tools.guard((exec) => {
     const name = exec?.name
     if (typeof name !== 'string' || name.length === 0) return '工具名无效，已拒绝'
-    if (!allowed(name)) return `工具 "${name}" 不在 QQ 桥接白名单内，已拒绝（仅允许 QQ/小黑盒 MCP 工具与无害模型侧工具）`
+    if (!allowed(name)) return `工具 "${name}" 不在 QQ 桥接白名单内，已拒绝（仅允许 QQ / 小黑盒 / 联网搜索 / QQ 空间 MCP 工具与无害模型侧工具）`
     // 3) 小黑盒专项：名字白名单只决定「能不能用这个工具」；带本地媒体路径的 4 个
     //    工具还要在执行期校验参数——上游服务会替模型读取本机文件（File.Exists +
     //    SetFilesAsync），所以「只用专用素材目录」不能只写在提示词里。
@@ -429,4 +845,10 @@ export function apply(ctx) {
     if (name.startsWith('mcp__xiaoheihe__')) return guardXiaoheiheArguments(exec)
     return undefined
   })
+
+  // Guard first: schema refresh is not an authorization boundary.
+  if (typeof ctx.on === 'function') ctx.on('tools/change', refresh, { global: true });
+  // 在注册 QQ 视图之前取得上层状态，避免在注册表自身的 get/getAll 内递归查询。
+  refresh();
+  installQqToolView(ctx, restricted, root);
 }

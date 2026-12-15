@@ -8,15 +8,14 @@
 //   2. 在 DSH profile 的 cordis.patch.yml 中挂载三个 MCP server：
 //      mcp-snowluma / mcp-snowluma-host / mcp-web-search-safe
 //   3. 在 profile package.json 中注册两个 bundle：qq-mode-console、qq-agent-presets
-//   4. DSH 0.2.1+：按 ASAR 读到的版本部署 Team 适配片段（幂等、带时间戳备份；
-//      老版本或读不到版本时跳过，绝不猜）
+//   4. DSH 0.2.1/0.2.2 与 0.3.0-rc.2：按 ASAR 读到的版本部署 Team 适配片段（幂等、带时间戳备份；
+//      未知版本、缺包和非管理配置冲突时在写入前停止）
 //
 // 用法：
 //   node scripts/setup-dsh.mjs [profile]
 //
 // 默认 profile 为 web；可用环境变量 DSH_HOME 指定 DSH 根目录。
-// QQ_SKIP_021_TEAM_PATCH=1 可显式跳过 Team 片段；QQ_FORCE_021_TEAM_PATCH=1 可
-// 跳过版本门控强制部署（仅用于明确知道目标版本的场景）。
+// 不允许以旧的 SKIP/FORCE 开关越过 Team 适配检查。
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -26,14 +25,33 @@ import { BUNDLE_DIR, PRESETS, buildPatches, patchFileFor } from './build-agent-p
 import { TEAM_FRAGMENT_PATH, prepareTeamPatchDeployment, repairBareRootArray } from './dsh-021-team-patch.mjs';
 import { backupBeforeOverwrite, writeFileAtomic } from './file-io.mjs';
 import { defaultDshCliDeps, formatDshPluginInstallReport, resolveDshCli, runDshPluginInstall } from './dsh-cli.mjs';
+// 宿主路径解析器：候选布局开关要用**同一份**实现，不另写环境优先级。
+import { resolveBridgeHostPaths } from '../src/app/paths.mjs';
+// 候选入口计划：**同一份**纯函数，setup 只渲染不另拼（Codex R4-3b）。
+import { buildEntrancePlan } from './r43b-entrance-plan.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
-const PROFILE = process.argv[2] || 'web';
+// PROFILE 是**位置参数**，但要排除候选开关（Codex：不能把 --basic-root 当 profile 名）。
+// 规则：取第一个不以 `--` 开头的参数；没有则 'web'（旧行为不变）。
+const PROFILE = (() => {
+  const args = process.argv.slice(2);
+  // 已知开关及其“吃掉一个值”的形态：跳过开关本身和它的值。
+  const VALUE_SWITCHES = new Set(['--basic-root', '--project-root', '--config-file', '--state-dir', '--runtime-dir']);
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (a.startsWith('--')) {
+      if (VALUE_SWITCHES.has(a)) i += 1;   // 跳过它的值
+      continue;
+    }
+    return a;
+  }
+  return 'web';
+})();
 
 // A profile is a directory name, never a path (same boundary as DSH itself).
-if (PROFILE === '.' || PROFILE === '..' || PROFILE === 'node_modules'
+if (!PROFILE || PROFILE === '.' || PROFILE === '..' || /^node_modules$/i.test(PROFILE)
     || /[\\/\x00-\x1f<>:"|?*]/.test(PROFILE) || /[. ]$/.test(PROFILE)) {
   fatal(`invalid profile name: ${JSON.stringify(PROFILE)}`);
 }
@@ -62,9 +80,15 @@ function ensureDir(p) {
 //        旧目录不再写入、也不删除（见 reportLegacyPresetDir）。
 const BUNDLE_NAMES = ['qq-mode-console', 'qq-agent-presets'];
 
-/** 从仓库源重新生成 bundle 里的 patch 文件（人格正文/工具面改了就必须重跑）。 */
-function regeneratePresetPatches() {
-  const results = buildPatches({ log: () => {} });
+/**
+ * 从仓库源重新生成 bundle 里的 patch 文件（人格正文/工具面改了就必须重跑）。
+ *
+ * **必须是 async**：buildPatches 现在要 await describeModulesStatic（复用运行期的
+ * 入口定位/身份/依赖计划），所以它是异步的。漏了 await 会拿到 Promise，
+ * for-of 直接 TypeError: results is not iterable —— 这是 Codex 独立复现过的。
+ */
+async function regeneratePresetPatches() {
+  const results = await buildPatches({ log: () => {} });
   for (const { file, changed } of results) {
     log(`preset patch ${changed ? '已生成' : '已是最新'}: ${path.relative(REPO_ROOT, file)}`);
   }
@@ -102,12 +126,69 @@ function yamlSingleQuote(s) {
 // 由桥接托管的 MCP 条目 id：脚本对这三个 id 拥有所有权，可安全地按 id 增删。
 const MANAGED_MCP_IDS = ['mcp-snowluma', 'mcp-snowluma-host', 'mcp-web-search-safe'];
 
-function mcpEntries() {
+/**
+ * 解析候选布局开关（R4-3b）。
+ *
+ * 设计约束（Codex 裁决 a）：
+ *   · 不传 `--basic-root` ⇒ 全部返回 null，旧布局行为**逐字不变**
+ *   · 传了则必须同时给合成 `--config-file` / `--state-dir`，否则拒绝
+ *     （只注入代码根会让数据回落真实 config/state）
+ *   · 只做参数解析，**不碰文件系统**
+ *
+ * @param {string[]} argv 已去掉 node 与脚本名的参数表
+ * @returns {{basicRoot:string|null, projectRoot:string|null, configFile:string|null, stateDir:string|null, print:boolean}}
+ */
+/**
+ * 解析候选布局开关（R4-3b）。
+ *
+ * 三个要点（Codex 复核指出）：
+ *  1. **任何候选开关出现都必须进入候选模式** —— 不能只给 `--print-mcp-entries`
+ *     而不给 `--basic-root` 就静默回落安装主流程（那会真的改仓库）。
+ *  2. 参数值**保留原始字符串**交解析器做绝对性校验，不在这里先 `path.resolve`
+ *     吞掉相对值（否则非法输入被静默规范化）。
+ *  3. 只解析参数，**不碰文件系统**。
+ *
+ * @param {string[]} argv 已去掉 node 与脚本名的参数表
+ * @returns {{mode:'install'|'candidate', basicRoot:string|null, projectRoot:string|null,
+ *            configFile:string|null, stateDir:string|null, print:boolean}}
+ */
+const LAYOUT_SWITCHES = ['--basic-root', '--project-root', '--config-file', '--state-dir', '--runtime-dir', '--print-mcp-entries'];
+
+function parseLayoutArgs(argv) {
+  const out = {
+    mode: 'install',
+    basicRoot: null, projectRoot: null, configFile: null, stateDir: null, runtimeDir: null, print: false
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    // 保留原始字符串（不 path.resolve）：绝对性由 resolveBridgeHostPaths 统一校验。
+    const take = () => {
+      const v = argv[i + 1];
+      if (typeof v !== 'string' || v === '' || v.startsWith('--')) fatal(arg + ' 需要一个路径值');
+      i += 1;
+      return v;
+    };
+    if (arg === '--basic-root') out.basicRoot = take();
+    else if (arg === '--project-root') out.projectRoot = take();
+    else if (arg === '--config-file') out.configFile = take();
+    else if (arg === '--state-dir') out.stateDir = take();
+    else if (arg === '--runtime-dir') out.runtimeDir = take();
+    else if (arg === '--print-mcp-entries') out.print = true;
+  }
+  // **任何**候选开关出现 ⇒ 进入候选模式（绝不静默回落安装）。
+  const anySwitch = LAYOUT_SWITCHES.some((s) => argv.includes(s));
+  if (anySwitch) out.mode = 'candidate';
+  return out;
+}
+
+function mcpEntries({ basicRoot = REPO_ROOT, env = null } = {}) {
   const node = process.execPath;
+  // 基路根可覆盖（R4-3b）：目标布局下 MCP 脚本在 Basic/src，而不是仓库根 src。
+  // 默认仍 REPO_ROOT —— 旧布局行为逐字不变。
   const servers = {
-    'mcp-snowluma': { serverName: 'snowluma', script: path.join(REPO_ROOT, 'src', 'mcp-snowluma-safe.js'), toolCallTimeoutMs: 725000 },
-    'mcp-snowluma-host': { serverName: 'snowluma-host', script: path.join(REPO_ROOT, 'src', 'mcp-host-server.js') },
-    'mcp-web-search-safe': { serverName: 'web-search-safe', script: path.join(REPO_ROOT, 'src', 'mcp-web-search-safe.js') },
+    'mcp-snowluma': { serverName: 'snowluma', script: path.join(basicRoot, 'src', 'mcp-snowluma-safe.js'), toolCallTimeoutMs: 725000 },
+    'mcp-snowluma-host': { serverName: 'snowluma-host', script: path.join(basicRoot, 'src', 'mcp-host-server.js') },
+    'mcp-web-search-safe': { serverName: 'web-search-safe', script: path.join(basicRoot, 'src', 'mcp-web-search-safe.js') },
   };
   let out = '# === qq-bridge MCP BEGIN ===\n';
   out += '# 由 scripts/setup-dsh.mjs 维护；这段区块会被整体替换，请勿手工编辑内部条目。\n';
@@ -121,6 +202,15 @@ function mcpEntries() {
     out += `        command: ${yamlSingleQuote(node)}\n`;
     out += `        args:\n`;
     out += `          - ${yamlSingleQuote(s.script)}\n`;
+    // 目标布局：MCP 进程也需要知道两个根，否则它自己解析出的根是 Basic/。
+    // 旧布局 env 为 null ⇒ 不输出 env 段，行为逐字不变。
+    if (env !== null && typeof env === 'object') {
+      const envKeys = Object.keys(env).sort();
+      if (envKeys.length > 0) {
+        out += `        env:\n`;
+        for (const k of envKeys) out += `          ${k}: ${yamlSingleQuote(String(env[k]))}\n`;
+      }
+    }
     // qq_wait_for_messages 最长可等 10 分钟；DSH 默认 60s 会提前掐断工具调用。
     if (s.toolCallTimeoutMs) out += `        toolCallTimeoutMs: ${s.toolCallTimeoutMs}\n`;
   }
@@ -136,7 +226,41 @@ function mcpEntries() {
  * unchanged-check and for the backup. Splitting them lets setup combine the Team
  * merge and the MCP sync into a single atomic write.
  */
-function prepareCordisPatch(sourceText, originalText) {
+/**
+ * 把 buildEntrancePlan 的纯结果渲染成 cordis.patch.yml 的 MCP 段。
+ *
+ * **只做字符串拼接**，不写盘、不 spawn、不探测。
+ * 与 mcpEntries() 的区别：那个自己拼 env/路径，这个**消费计划**——
+ * 保证候选模式下 setup 与计划函数用的是同一份判定。
+ *
+ * @param {object} plan buildEntrancePlan 的返回值
+ * @returns {string} YAML 文本
+ */
+function renderPlanAsMcpEntries(plan) {
+  let out = '# === qq-bridge MCP BEGIN ===\n';
+  out += '# 由 scripts/setup-dsh.mjs 维护；这段区块会被整体替换，请勿手工编辑内部条目。\n';
+  for (const entry of plan.mcp) {
+    out += '- insert:\n';
+    out += `    - id: ${entry.id}\n`;
+    out += "      name: '@deepseek-ai/dsh-mcp-client'\n";
+    out += '      config:\n';
+    out += `        serverName: ${entry.serverName}\n`;
+    out += '        transport: stdio\n';
+    out += `        command: ${yamlSingleQuote(entry.command)}\n`;
+    out += '        args:\n';
+    for (const a of entry.args) out += `          - ${yamlSingleQuote(a)}\n`;
+    const envKeys = Object.keys(entry.env).sort();
+    if (envKeys.length > 0) {
+      out += '        env:\n';
+      for (const k of envKeys) out += `          ${k}: ${yamlSingleQuote(String(entry.env[k]))}\n`;
+    }
+    if (entry.toolCallTimeoutMs) out += `        toolCallTimeoutMs: ${entry.toolCallTimeoutMs}\n`;
+  }
+  out += '# === qq-bridge MCP END ===\n';
+  return out;
+}
+
+function prepareCordisPatch(sourceText, originalText, { basicRoot = REPO_ROOT, env = null } = {}) {
   const profileDir = path.join(DSH_HOME, 'profiles', PROFILE);
   const patchFile = path.join(profileDir, 'cordis.patch.yml');
   const original = originalText ?? (fs.existsSync(patchFile) ? fs.readFileSync(patchFile, 'utf8') : '');
@@ -164,7 +288,7 @@ function prepareCordisPatch(sourceText, originalText) {
     // Retain shared insert parents and their selectors/other operation fields.
     if (entries.length || Object.keys(operation).length > 1) kept.push({ ...operation, insert: entries });
   }
-  const text = (kept.length ? `${yaml.dump(kept, { lineWidth: -1, noRefs: true })}\n` : '') + mcpEntries();
+  const text = (kept.length ? `${yaml.dump(kept, { lineWidth: -1, noRefs: true })}\n` : '') + mcpEntries({ basicRoot, env });
   return { patchFile, original, text, removed };
 }
 
@@ -315,12 +439,71 @@ function autoInstallProfileBundles() {
   for (const line of formatDshPluginInstallReport(outcome, { kind: resolution.kind, profile: PROFILE })) log(line);
 }
 
+// ── 候选布局开关必须在**任何**文件系统读写之前处理（R4-3b）──────────
+// 它只解析参数 + 生成候选条目，然后 exit(0)。
+// 放在这里而不是后面：确保候选模式零副作用（不读真实 profile、不写仓库产物、
+// 不碰仓库 state、不建 bundle 链接）。
+const LAYOUT_ARGS = parseLayoutArgs(process.argv.slice(2));
+// **任何**候选开关出现都进候选模式（Codex：不能只给 --print-mcp-entries
+// 就静默回落安装主流程 —— 那会真的改仓库）。
+if (LAYOUT_ARGS.mode === 'candidate') {
+  // 缺项即拒，绝不静默补默认。
+  // ── Codex 裁决：候选数据位置**唯一输入是 runtimeDir** ──────────────
+  // config/state 一律由计划**派生**，不要求用户必填；
+  // 若兼容解析了 --config-file/--state-dir，必须验证与计划派生值**一致**，
+  // 不允许「接收后忽略」或「另成一套路径」。
+  const missing = [];
+  if (LAYOUT_ARGS.projectRoot === null) missing.push('--project-root');
+  if (LAYOUT_ARGS.basicRoot === null) missing.push('--basic-root');
+  if (LAYOUT_ARGS.runtimeDir === null) missing.push('--runtime-dir');
+  if (missing.length > 0) {
+    fatal('候选模式缺少必需参数：' + missing.join(' ')
+      + '（runtimeDir 是候选数据位置的唯一输入；config/state 由计划派生）');
+  }
+  // ── 消费**同一份** buildEntrancePlan（Codex：不再独立拼第二套入口计划）──
+  // 计划函数是纯的：不写文件、不建登记、不探端口、不 spawn。
+  // setup 只负责把它的结果渲染成 YAML。
+  const plan = buildEntrancePlan({
+    projectRoot: LAYOUT_ARGS.projectRoot,
+    basicRoot: LAYOUT_ARGS.basicRoot,
+    runtimeDir: LAYOUT_ARGS.runtimeDir,
+    // 预览只输出计划派生的桥接路径。不要把父进程变量写入每一份 MCP 配置。
+    baseEnv: {}
+  });
+  // 兼容参数若给了，必须与计划派生值**一致**（不允许接收后忽略）。
+  const derivedConfig = String(plan.runtime.configFile);
+  const derivedState = String(plan.runtime.stateDir);
+  if (LAYOUT_ARGS.configFile !== null && path.relative(derivedConfig, LAYOUT_ARGS.configFile) !== '') {
+    fatal('--config-file 与计划派生值不一致：给了 ' + LAYOUT_ARGS.configFile
+      + '，派生 ' + derivedConfig + '（runtimeDir 是唯一数据位置输入）');
+  }
+  if (LAYOUT_ARGS.stateDir !== null && path.relative(derivedState, LAYOUT_ARGS.stateDir) !== '') {
+    fatal('--state-dir 与计划派生值不一致：给了 ' + LAYOUT_ARGS.stateDir
+      + '，派生 ' + derivedState + '（runtimeDir 是唯一数据位置输入）');
+  }
+  // 派生值若落在工作副本内一律拒绝。
+  for (const [label, value] of [['config', derivedConfig], ['state', derivedState]]) {
+    const rel = path.relative(REPO_ROOT, value);
+    if (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)) {
+      fatal('派生的 ' + label + ' 路径不得指向工作副本内：' + value);
+    }
+  }
+  const candidateEntries = renderPlanAsMcpEntries(plan);
+  if (LAYOUT_ARGS.print) {
+    process.stdout.write(candidateEntries);
+    process.stderr.write('（--basic-root 模式：只输出候选 MCP 条目，未执行安装主流程）\n');
+  } else {
+    process.stderr.write('（--basic-root 模式：已生成候选条目；未写安装注册，未执行安装主流程）\n');
+  }
+  process.exit(0);
+}
+
 // Validate the existing YAML before changing any presets or configuration.
 const profileDir = path.join(DSH_HOME, 'profiles', PROFILE);
 const profilePatchFile = path.join(profileDir, 'cordis.patch.yml');
 const rawProfilePatch = fs.existsSync(profilePatchFile) ? fs.readFileSync(profilePatchFile, 'utf8') : '';
 
-// F.2：0.2.1+ Team 片段。这里只做版本门控和内存合并；写入与 MCP 同步合并成一次
+// F.2：Windows Team 片段。这里只做版本门控和内存合并；写入与 MCP 同步合并成一次
 // 原子替换，避免一次 setup 写两次 profile、产生两份冗余备份。
 let teamPatch;
 try {
@@ -331,18 +514,19 @@ try {
     log,
   });
 } catch (error) {
-  fatal(`DSH 0.2.1 Team 片段部署失败，profile 未改动：${error.message}`);
+  fatal(`DSH Team 片段部署失败，profile 未改动：${error.message}`);
 }
 
 const cordisPatch = prepareCordisPatch(teamPatch.text, rawProfilePatch);
-regeneratePresetPatches();
+// 顶层 await：漏了就会在安装链上拿到未决 Promise 而失败。
+await regeneratePresetPatches();
 const cordisWrite = patchCordis(cordisPatch);
 if (teamPatch.deployed) {
   if (teamPatch.changed) {
     const backup = cordisWrite.backupFile ? `；备份 ${cordisWrite.backupFile}` : '；原文件不存在，无需备份';
-    log(`DSH 0.2.1 Team 片段：已随本次 profile 写入部署${backup}`);
+    log(`DSH Team 片段：已随本次 profile 写入部署${backup}`);
   } else {
-    log('DSH 0.2.1 Team 片段：已存在（未改动，未产生备份）');
+    log('DSH Team 片段：已存在（未改动，未产生备份）');
   }
 }
 const links = {};

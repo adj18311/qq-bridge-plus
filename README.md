@@ -16,7 +16,9 @@
 | Windows 11 x64 · DSH Desktop + SnowLuma | [qq-bridge-plus1.2.1-Win11-DSH.zip](https://github.com/adj18311/qq-bridge-plus/releases/download/v1.2.1/qq-bridge-plus1.2.1-Win11-DSH.zip) | `Readme.md` |
 | Linux · DSH Web + NapCat | [qq-bridge-plus1.2.1-Linux-dshweb.zip](https://github.com/adj18311/qq-bridge-plus/releases/download/v1.2.1/qq-bridge-plus1.2.1-Linux-dshweb.zip) | `LINUX-快速开始.md` |
 
-请下载上表中的 ZIP，也可以在 [v1.2.1 发布页](https://github.com/adj18311/qq-bridge-plus/releases/tag/v1.2.1) 的 **Assets** 中找到它们。下文按这两个发布包介绍安装步骤。直接 `git clone` 或下载 GitHub 自动生成的 `Source code`，拿到的目录和依赖会有差别。
+本页安装步骤按 [v1.2.1 的两个发布包](https://github.com/adj18311/qq-bridge-plus/releases/tag/v1.2.1) 编写。请在 **Assets** 中选上表的 ZIP。GitHub 自动生成的 `Source code` 对应打标签时的仓库快照。
+
+**直接克隆 `main` 的用户**可以按 [Windows 安装指南](WINDOWS-安装指南.md) 部署。仓库已同步 1.2.1 的桥接、八个模块及离线依赖，SnowLuma 网关运行时需另行准备。仓库和发布包各用自己的 `SHA256SUMS.txt`，请在当前目录校验。
 
 > [!IMPORTANT]
 > **从 1.2.0 升级时，八个可选模块默认全部关闭。** 旧的 `config.json` 管连接、账号和权限，另需在当前入口的 `modules.jsonc` 中启用要用的模块。先停掉旧桥接，备份配置、完整状态目录（含 SQLite 附属文件）、日记、插件账本和自定义人格卡。新包解压到新目录，保留旧目录方便回退。
@@ -448,6 +450,8 @@ Cookie 是登录凭据。把它放在只有自己能读的 UTF-8 文件中，`co
 | Linux 模块和 DSH Web 部署 | `docs/MODULES.md`、`docs/guides/LINUX_DEPLOY.md` |
 | 单个模块的接入与停用 | `Selectable/` 下对应模块的 `readme.md` |
 | 第三方组件和许可 | `THIRD-PARTY.md`、`LICENSE` |
+
+仓库也可直接查看 [1.2.1 更新说明](更新说明.md)、[Basic](Basic/README.md) 和 [离线安装说明](docs/guides/OFFLINE_CLIENT_INSTALL.md)。
 
 仓库保留了旧版的 [安装与使用](docs/INSTALL.md)、[兼容性与支持范围](docs/COMPATIBILITY.md)、[已知限制](docs/LIMITATIONS.md) 和 [更新日志](CHANGELOG.md)，方便升级时对照。另见 [使用规则](RULES.md) 和 [MIT 许可](LICENSE)。
 

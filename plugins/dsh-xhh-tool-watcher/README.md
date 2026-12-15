@@ -13,10 +13,10 @@
 - **定时检查（scheduled，唯一计数/提示路径）**：默认每 **1 分钟** 读一次 `ctx.tools.view(undefined).visible.keys()`；
 - **`tools/change` 事件（event，只刷新不计数）**：MCP 重连时 12 个工具会逐个注销/注册、事件秒内连发，因此事件只做一次采样让「恢复」尽快可见，**绝不推进连续计数、绝不发提示**；
 - **间隔语义（v2.1，由 2A 判定模块执行）**：`config.intervalMs` 透传给判定模块——距上次*有效* scheduled 不足 `intervalMs/2` 的检查判 `too-soon`（不计数、不提示，避免事件密集时秒内凑满 3 次）；距上次有效检查超过 `intervalMs*2.5` 视为**错过分钟**，连续计数重置为 1；`at` 早于上次有效检查判 `clock-backwards`（不计数、不推进，避免时钟回拨把链路打断）；`too-soon`/`clock-backwards` 会写进 `snapshot().lastReason`，可与「真实缺失」（`missing-tools`）区分；事件采样不刷新「上次有效检查」时间；
-- 把以 `XHH_TOOL_NAME_PREFIX`（`mcp__xiaoheihe__`）开头的名字去掉前缀后交给判定模块 `src/core/xhh-tool-surface-decision.mjs`（2A v2）；
+- 把以 `XHH_TOOL_NAME_PREFIX`（`mcp__xiaoheihe__`）开头的名字去掉前缀后交给插件内判定模块 `xhh-tool-surface-decision.mjs`（2A v2）；
 - 判定模块返回 `alert:true`（只会由 scheduled 产生）时，先用 `decision.classifyToolSurface({observedNames})` 取缺失清单（`recordToolSurfaceObservation` 的返回体没有 `missing` 字段），调用通知通道 `notify({kind:'registration-lost', message})`——**若返回 Promise 会 `await`**——再用 `decision.noteToolSurfaceDelivery(state,{at,outcome,deliveredAt})` 正式记账：`delivered` 才推进 `lastAlertAt`，`failed/unknown` 只推进 `lastAttemptAt`；
 - **通知通道（v2.2，只承认可证明的送达）**：`config.notify` 只用于测试/嵌入注入；生产用 `notifyUrl` 等键，插件内部用 `notifier.mjs` 的 `createNotifierFromConfig` 构造。
-  - **2xx 不等于送达**：契约表里**只有 `none`**（默认），它恒判不满足 ⇒ 任何 2xx（含 `{ok:true}`、`{}`、`null`、`[]`、`{accepted:true}`）都只能是 `unknown`。**当前版本不存在能产出 `delivered` 的配置。**
+  - **2xx 不等于送达**：契约表里**只有 `none`**（默认），它恒判不满足 ⇒ 任何 2xx（含 `{ok:true}`、`{}`、`null`、`[]`、`{accepted:true}`）都只能是 `unknown`。**这个 HTTP 默认契约不会产生 `delivered`。**
   - 历史上打算提供的 `bridge-send-v1` 判据（2xx + `ok===true` + 整数 `sent>=1` + `failed===0`，`sent` 只在 `onebotSend()` 拿到 OneBot `status:'ok'`/`retcode:0` 后才 +1）已**下线为不可配置**：`/api/send/*` 还要求 body 里带 `token` 与 `userId/groupId`，而 YAML 无法构造该 body、把 `consoleToken` 写进插件配置又等于把管理员凭据交给被监控的智能体。该判据现由 `verifyBridgeSendV1Receipt()` 保留为「未来专用端点」的常量与测试目标。
   - 2xx + `{ok:false}` → `failed`；4xx → `failed`；5xx / 网络 / 超时 / 非 JSON / 空体 / 超 64KB → `unknown`。
   - 超时覆盖整次请求 + 响应体读取（`response.text()` 挂起也会按时返回）。
@@ -48,7 +48,7 @@ profile 的 YAML 里**写不了函数**，因此生产用配置键构造通知�
 | --- | --- |
 | `intervalMs` | 定时检查间隔，默认 `60000`（1 分钟）；会透传给 2A 判定模块做「太近/太晚」分桶 |
 | `statePath` | 可选；状态快照落盘路径（不配则只在内存，重启重置节流窗口） |
-| `decisionPath` | 可选；覆盖默认 `../../src/core/xhh-tool-surface-decision.mjs` |
+| `decisionPath` | 可选；覆盖默认 `./xhh-tool-surface-decision.mjs` |
 | `notifyUrl` | 可选；HTTP 通知地址（仅 http/https）。配置后插件自动构造 notifier |
 | `notifyToken` | 可选；放进请求头，不落日志。默认头名 `x-console-token` |
 | `notifyHeaderName` | 可选；覆盖 token 的请求头名 |
@@ -60,16 +60,15 @@ profile 的 YAML 里**写不了函数**，因此生产用配置键构造通知�
 | `scheduler` | 可选（测试注入用），默认 `setInterval + unref` |
 | `decision` | 可选；注入判定模块对象（优先于 `decisionPath`，测试/嵌入用） |
 
-示例 YAML（仓库形态）：
+示例 YAML（路径仅示意，请把插件文件 URI、独立可写的状态路径换成自己的绝对路径）。这里讲的是旧 HTTP 通道；另有文件收件箱与回执通道，配置 inboxDir 后入队依然不是送达，实际发送回执才可确认。未配置时不会凭空发送。
 
 ```yaml
 - insert:
     - id: xhh-tool-watcher
-      name: 'file:///D:/qq-bridge/plugins/dsh-xhh-tool-watcher/index.mjs'
+      name: 'file:///C:/Portbridge/plugins/dsh-xhh-tool-watcher/index.mjs'
       config:
         intervalMs: 60000
-        decisionPath: 'D:/qq-bridge/src/core/xhh-tool-surface-decision.mjs'
-        statePath: 'D:/qq-bridge/state/xhh-tool-watcher.json'
+        statePath: 'C:/Portbridge-data/state/xhh-tool-watcher.json'
         # 通知通道（可选；不配则只记状态并 warn，且绝不会有 delivered）
         # notifyUrl: 'http://127.0.0.1:18766/api/console/xhh-notice'
         # 目前不存在能证明「已发送成功」的端点，建议先不接（保持 none）
@@ -81,7 +80,7 @@ profile 的 YAML 里**写不了函数**，因此生产用配置键构造通知�
 - `notifyUrl` 非法 / `notifySuccessContract` 非字符串 / 契约 id 未知或不可用（如 `bridge-send-v1`）→ **error** 日志 + 视同未配置，不拖垮装配，`snapshot().notifyConfigured=false`；
 - `notify` 函数优先于 `notifyUrl`（测试注入不触网）。
 
-> **为什么默认契约是 `none`**：目前仓库里没有「服务端能证明消息已发出」的通用通知端点；把任意 2xx 当送达会把「排队/受理」洗成「已送达」，进而让 6 小时节流与用户看到的状态都失真。要得到真实 `delivered`，需要部署一个由 bridge 侧持有凭据、并返回明确发送回执的通知端点（见接线预案），而不是让插件自己猜 HTTP 语义。
+> **为什么默认契约是 `none`**：目前仓库里没有「服务端能证明消息已发出」的通用通知端点；把任意 2xx 当送达会把「排队/受理」洗成「已送达」，进而让 6 小时节流与用户看到的状态都失真。若只使用 HTTP 通道，要得到真实 `delivered`，需要部署一个由 bridge 侧持有凭据、并返回明确发送回执的通知端点（见接线预案），而不是让插件自己猜 HTTP 语义。
 
 `apply()` 接线的副作用只有：订阅 `tools/change`（event 采样）、注册一个定时器（scheduled 检查）、注册 `dispose` 清理。没有立即执行的首次检查（第一次检查发生在首个间隔或首个 `tools/change`）。
 
@@ -89,10 +88,10 @@ profile 的 YAML 里**写不了函数**，因此生产用配置键构造通知�
 
 | 形态 | 行为 |
 | --- | --- |
-| 放在本仓库 `plugins/dsh-xhh-tool-watcher/`（按仓库 profile 加载） | 默认相对路径可解析到 2A 模块，无需配置 |
-| 复制到 `~/.dsh/plugins/` 等仓库外目录 | 默认相对路径**一定**解析不到；必须配置 `decisionPath`（指向 `src/core/xhh-tool-surface-decision.mjs`）或通过 `decision` 注入模块对象 |
+| 放在本仓库 `plugins/dsh-xhh-tool-watcher/`（按仓库 profile 加载） | 默认加载插件内判定模块，无需配置 |
+| 复制整个插件目录到 `~/.dsh/plugins/` 等仓库外目录 | 默认加载同目录判定模块；`decisionPath` 和 `decision` 仍可显式覆盖 |
 
-装配失败（默认路径不可达 / `decisionPath` 指错 / 注入模块或加载到的模块缺契约 v2 的 `noteToolSurfaceDelivery`）时**不会静默装死**：写 `error` 级日志（含「插件未装配，工具面不会被监测」与可执行修法），`apply()` 返回 `{ok:false, enabled:false, decisionLoadError:{path,message}, snapshot()}`（`snapshot().lastReason='decision-unavailable'`），且不注册任何 `tools/change`/`dispose` 钩子。
+成功时，`apply()` 返回幂等清理函数；该函数保留 `.watcher`、`.dispose`（指向自身）及 `.intervalMs`，兼容宿主的 effect 清理生命周期。装配失败（默认路径不可达 / `decisionPath` 指错 / 注入模块或加载到的模块缺契约 v2 的 `noteToolSurfaceDelivery`）时，写 `error` 级日志并抛出带原始原因的 `Error`，使宿主将插件标记为失败。错误保留 `{ok:false, enabled:false, decisionLoadError:{path,message}, snapshot()}` 字段（`snapshot().lastReason='decision-unavailable'`）；不注册 `tools/change`/`dispose` 钩子或定时器。
 
 **只支持契约 v2**：没有 `noteToolSurfaceDelivery` 的旧判定模块会被当作不可用，工厂直接抛 `TypeError`、装配显式失败并给出原因——不存在 v1 兼容回退分支（否则「事件也会计数」的旧语义会以开关形式残留）。
 
@@ -156,7 +155,7 @@ node --test  plugins/dsh-xhh-tool-watcher/notifier.test.mjs
 
 ## 9. 排障：为什么提示没有送达（当前版本正常行为）
 
-默认契约 `none` 下**永远不会**出现 `delivered`，因此可以预期的观察结果是：
+仅使用 HTTP 通道的默认契约 `none` 下**永远不会**出现 `delivered`，因此可以预期的观察结果是：
 
 - `snapshot().lastAlertAt === null`、`snapshot().hasAlerted === false`；
 - `snapshot().lastAttemptAt` 每 15 分钟推进一次、`snapshot().lastAttemptOutcome === 'unknown'`；

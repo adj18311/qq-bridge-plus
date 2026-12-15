@@ -10,7 +10,7 @@
  *  · `tools/change` 事件 = `check({source:'event'})`，只刷新观测（让「恢复」尽快可见），
  *    **绝不推进计数、绝不发提示**（MCP 重连时 12 个工具逐个注销会让事件秒内连发，不能算 3 次）。
  *
- * 判定逻辑不在本插件：由 2A 的 `src/core/xhh-tool-surface-decision.mjs`（v2）提供，可注入 fake。
+ * 判定逻辑随插件提供（v2），也可注入其他实现。
  * v2 API：`recordToolSurfaceObservation(state,{observedNames,at,source})`、
  * `noteToolSurfaceDelivery(state,{at,outcome,deliveredAt})`、`XHH_TOOL_SURFACE_FAILURE_RETRY_MS`。
  * **只支持契约 v2**：缺 `noteToolSurfaceDelivery` 的旧模块一律视为不可用（工厂抛 TypeError；
@@ -48,7 +48,7 @@ export const inject = ['tools'];
 /** 默认 1 分钟检查一次（用户要求「每 1 分钟检查」，配合连续 3 次 ≈ 最快 3 分钟提示）。 */
 export const DEFAULT_INTERVAL_MS = 60 * 1000;
 /** 2A 判定模块路径（相对本插件文件）。 */
-export const DECISION_MODULE_PATH = '../../src/core/xhh-tool-surface-decision.mjs';
+export const DECISION_MODULE_PATH = './xhh-tool-surface-decision.mjs';
 /** 失败重试窗口兜底值：只在注入模块没导出 `XHH_TOOL_SURFACE_FAILURE_RETRY_MS` 时使用。 */
 const DEFAULT_FAILURE_RETRY_MS = 15 * 60 * 1000;
 
@@ -413,6 +413,32 @@ function createFileStore(statePath) {
   };
 }
 
+// Use the unscoped registry, never a QQ preset's filtered model view.
+// An unavailable or malformed registry is NOT a successful empty observation.
+function readGlobalToolNames(tools) {
+  let names;
+  if (typeof tools?.getAll === 'function') {
+    const definitions = tools.getAll();
+    if (!Array.isArray(definitions)) throw new TypeError('Invalid tools.getAll() result');
+    names = Array.from(definitions, (tool) =>
+      tool && typeof tool === 'object' && !Array.isArray(tool) ? tool.name : undefined);
+  } else {
+    const visible = tools?.view?.(undefined)?.visible;
+    if (Array.isArray(visible) || typeof visible?.keys !== 'function') {
+      throw new TypeError('No global tool registry');
+    }
+    const keys = visible.keys();
+    if (typeof keys === 'string' || typeof keys?.[Symbol.iterator] !== 'function') {
+      throw new TypeError('Invalid tools.view() keys');
+    }
+    names = [...keys];
+  }
+  if (names.some((name) => typeof name !== 'string' || !name || /\s/.test(name))) {
+    throw new TypeError('Invalid global tool name');
+  }
+  return names;
+}
+
 /** 默认调度器：unref 后不阻止宿主退出；dispose 时清掉。 */
 function defaultScheduler() {
   return {
@@ -426,7 +452,8 @@ function defaultScheduler() {
 
 /**
  * Cordis 接线：读配置 → 建 store → 建 watcher → 订阅 tools/change（event 采样）→ 定时检查（scheduled）→
- * dispose 清理。判定模块加载失败时**显式失败**：error 级日志 + 返回 decisionLoadError（snapshot 可见）。
+ * dispose 清理。成功返回带观察句柄的清理函数，供宿主登记退出清理。
+ * 判定模块加载失败时记录 error 并抛出携带 decisionLoadError / snapshot 的错误，使宿主正确标记装配失败。
  */
 export async function apply(ctx, config = {}) {
   const logger = typeof config.log === 'function'
@@ -440,14 +467,16 @@ export async function apply(ctx, config = {}) {
       }
     };
 
-  /** 装配失败的统一出口：error 级日志 + 显式结果 + snapshot 可查，且**不注册任何钩子**。 */
+  /** 装配失败的统一出口：error 级日志 + 可诊断错误，且不注册钩子或定时器。 */
   const failAssembly = (decisionLoadError, hint) => {
     logger(
       'error',
       `xhh-tool-watcher 未装配：${hint}。工具面不会被监测。修法：配置 config.decisionPath 指向 `
-      + 'src/core/xhh-tool-surface-decision.mjs（契约 v2），或通过 config.decision 注入模块对象。',
+      + '可用的判定模块（契约 v2），或通过 config.decision 注入模块对象。',
     );
-    return {
+    // 返回普通对象会被 Cordis 判为 Invalid effect；返回空清理函数又会
+    // 把失败误标成 active。抛出原始原因，同时保留调用方可读的诊断字段。
+    throw Object.assign(new Error(`xhh-tool-watcher 未装配：${hint}`), {
       ok: false,
       enabled: false,
       decisionLoadError,
@@ -462,15 +491,14 @@ export async function apply(ctx, config = {}) {
         lastAttemptOutcome: null,
         decisionLoadError,
       }),
-    };
+    });
   };
 
   let decision = config.decision ?? null;
   /** 失败报告里的来源标签：注入 vs 具体路径。 */
   let decisionPathLabel = '<injected decision>';
   if (decision === null) {
-    // 装到 ~/.dsh/plugins/ 时相对路径 DECISION_MODULE_PATH 解析不到 2A 模块：支持 config.decisionPath
-    // 覆盖（相对路径按进程 cwd 解析，绝对路径/URL 原样使用），失败时显式暴露而非静默不装配。
+    // 默认加载插件内判定模块；config.decisionPath 可覆盖，相对路径按进程 cwd 解析。
     const customPath = typeof config.decisionPath === 'string' && config.decisionPath !== '' ? config.decisionPath : null;
     const loadTarget = customPath === null
       ? DECISION_MODULE_PATH
@@ -531,7 +559,7 @@ export async function apply(ctx, config = {}) {
   }
 
   const watcher = createToolSurfaceWatcher({
-    readToolNames: () => [...ctx.tools.view(undefined).visible.keys()],
+    readToolNames: () => readGlobalToolNames(ctx.tools),
     decision,
     now: config.now,
     store,
@@ -608,5 +636,7 @@ export async function apply(ctx, config = {}) {
     logger('warn', `注册 dispose 钩子失败：${humanError(error)}`);
   }
 
-  return { watcher, dispose, intervalMs };
+  // Preserve the embedded/test handle while returning the actual cleanup
+  // function required by the host effect lifecycle.
+  return Object.assign(dispose, { watcher, dispose, intervalMs });
 }

@@ -23,7 +23,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import z from '@deepseek-ai/schemastery';
+import z from 'qq-mode-schema-rc2';
 
 // 诊断日志写系统临时目录，**不要**按相对层级往上爬。
 //
@@ -85,18 +85,14 @@ export const QqModeSchema = z.object({
  *   下一次 DSH 轮询就把它覆盖回滚（只在有人从控制台改模式时才会暴露）。
  *   这里补齐 ②③；① 在 cordis.patch.yml。
  *
- * `.extra('volatile', true)` 是 DSH 的"可热改、不重挂载"标记。这里**刻意不写 `.volatile()`**：
- * 那只是 schemastery 的一个语法糖（dsh-client-ui-theme 的 client.js 里就是
- * `Schema.prototype.volatile = function () { return this.extra('volatile', true) }`），
- * 而它只存在于 DSH 自带的那份 schemastery；本仓库钉的 `^3.18.1` 解析出来的
- * 那份**没有**这个方法 —— 写 `.volatile()` 会让桥接自己的静态测试直接
- * `TypeError: .volatile is not a function`（实测）。`.extra` 两边都有，行为完全一致。
+ * RC2 的设置加载器按动态引用提交热更，旧版只提供表单标记。专用别名指向
+ * 3.20.0 与配套的 cosmokit 1.10.0；旧客户端继续解析自己的 3.18.1。
  */
 export const Config = z.object({
   mode: z.union([
     z.const('chat'), z.const('closed-agent'), z.const('reserved'), z.const('reserved2'), z.const('simulation')
-  ]).default('reserved2').extra('volatile', true),
-  ownerQQ: z.string().description('管理员 QQ（ownerQQ）；留空表示不通过 DSH 设置覆盖 config.json').extra('volatile', true),
+  ]).default('reserved2').volatile(),
+  ownerQQ: z.string().description('管理员 QQ（ownerQQ）；留空表示不通过 DSH 设置覆盖 config.json').volatile(),
 });
 
 /**

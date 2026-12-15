@@ -27,11 +27,28 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, '..');
+// ── 与 bridge/MCP 共用同一份宿主路径解析（R4-2 Codex N2）──────────────
+// 旧写法 `path.resolve(__dirname, '..')` 在目标布局下会指向 Basic/，
+// 而运行配置在 projectRoot —— 于是静默读到空配置（host 走默认 httpUrl）。
+//
+// ⚠ entry 必须按**本入口自己的旧行为**选，不能因为"都叫 MCP"就假设相同：
+//   · mcp-snowluma-safe.js 旧代码**读** QQ_BRIDGE_ROOT → entry: 'mcp'
+//   · mcp-host-server.js   旧代码**不读**（只有 __dirname/..）→ entry: 'bridge'
+// 若这里也用 'mcp'，等于给这个入口**新增**了旧变量行为。
+const { resolveBridgeHostPaths } = await import('./app/paths.mjs');
+const HOST_PATHS = resolveBridgeHostPaths({
+  fallbackRoot: path.resolve(__dirname, '..'),
+  env: process.env,
+  entry: 'bridge'
+});
+/** 基础代码/资源根（只读资源相对它）。 */
+const ROOT = HOST_PATHS.basicRoot;
+/** 运行配置的绝对路径（**唯一**入口）。 */
+const CONFIG_FILE = HOST_PATHS.configFile ?? path.join(HOST_PATHS.projectRoot, 'config.json');
 
 function loadConfig() {
   try {
-    let text = fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8');
+    let text = fs.readFileSync(CONFIG_FILE, 'utf8');
     if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
     return JSON.parse(text);
   } catch {

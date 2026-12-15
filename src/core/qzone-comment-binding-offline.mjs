@@ -127,6 +127,109 @@ function bind(target, detail, parentIdInput, replyIdInput) {
   });
 }
 
+
+/**
+ * Binds ONE comment out of a plain `get_qzone_msg_detail` page, for a reply.
+ *
+ * WHY THIS EXISTS: `own-new-comment` needs `scope.event` — a host-attested "this comment is new,
+ * for this account, on this post". OneBot pushes no QZone comment events, so in production that
+ * event has no source and `state.commentEvidence` stayed empty; every reply was refused
+ * `missing_comment_evidence`. This binding supplies evidence from the OTHER read that already
+ * works: the plain comment page.
+ *
+ * WHAT IT PROVES, AND WHAT IT DOES NOT:
+ *   · the post is the one the caller asked for (`tid` must match `target.id`)
+ *   · the comment EXISTS in the platform response, exactly once (a duplicate id is ambiguous and
+ *     refused rather than guessed)
+ *   · its author and display name come from the platform bytes, never from the caller
+ * It does NOT prove the comment is NEW, and it is weaker than the `own-new-comment` path on
+ * purpose. The threat model here is "the MODEL invents a comment"; a model has no way to name a
+ * comment id the platform did not just return. What this cannot stop is in-process code forging a
+ * projection — that limitation is shared with `bindAuthorizedQzoneReply` and is stated in the
+ * evidence store's header, not papered over.
+ *
+ * `commentName` is read from the platform row. `filterOfflineCommentPage` deliberately drops it
+ * (a display label is not an identity that layer can vouch for), so the name has to come from
+ * `detail` here — the same bytes the id came from.
+ */
+export function bindAuthorizedPlainComment(targetInput, detailInput, commentIdInput) {
+  try {
+    const sourceTarget = record(targetInput);
+    const target = {
+      author: qq(field(sourceTarget, 'author')),
+      id: text(field(sourceTarget, 'id'), ID),
+    };
+    // The SELECTOR is normalised exactly like a platform id, because the platform is free to send
+    // `12345` where the model wrote `"12345"` and refusing that would report "this comment does not
+    // exist" for a comment that does.
+    const selectedCommentId = normalizedCommentId(commentIdInput);
+    const envelope = record(detailInput);
+    if (field(envelope, 'status') !== 'ok' || field(envelope, 'retcode') !== 0) invalid();
+    const data = record(field(envelope, 'data'));
+    // `tid` stays STRING-ONLY on purpose: the projection layer already refuses a numeric `tid`
+    // (`requiredString`), so accepting one here would widen a contract that was never numeric.
+    if (text(field(data, 'tid'), ID) !== target.id) invalid();
+    const comments = list(field(data, 'comments'));
+    const matches = [];
+    let nestedMatch = false;
+    for (const rawParent of comments) {
+      const parent = record(rawParent);
+      if (normalizedCommentId(field(parent, 'comment_id')) === selectedCommentId) matches.push(parent);
+      // ── SECOND-LEVEL REPLIES ARE WALKED, NOT SELECTED ──────────────────────────────────────
+      // The row this binding produces is COMMENT-shaped (`replyUin: null`), i.e. "reply to the
+      // person who wrote this comment". A second-level reply already HAS a parent comment, so
+      // addressing it needs `parentCommentId`/`parentQq`/`replyCommentId` — the
+      // `bindAuthorizedQzoneReply` shape. Rather than emit a comment-shaped row for a nested id
+      // (which would let a reply address the wrong person), the walk below only DETECTS it: a
+      // nested id that matches makes the answer ambiguous and the binding refuses.
+      //
+      // It must still be walked: a nested id silently treated as "not found" would turn a
+      // misaddressed request into a plain `missing` answer with no hint that the id existed.
+      const replies = list(field(parent, 'replies'));
+      for (const rawReply of replies) {
+        const reply = record(rawReply);
+        // Numeric nested ids are still refused below: a second-level reply cannot produce a
+        // comment-shaped row at all, so normalising it here would only hide that fact.
+        if (normalizedCommentId(field(reply, 'comment_id')) === selectedCommentId) nestedMatch = true;
+      }
+    }
+    // Exactly one: two rows for one id means the identity is ambiguous, and picking one would be a
+    // guess about WHO the reply is addressed to. `123` and `"123"` are the SAME id here, so a page
+    // carrying both forms counts as a duplicate rather than as two candidates.
+    if (nestedMatch || matches.length !== 1) invalid();
+    const comment = matches[0];
+    return Object.freeze({
+      targetQq: target.author,
+      postId: target.id,
+      commentId: normalizedCommentId(field(comment, 'comment_id')),
+      commentQq: qq(field(comment, 'uin')),
+      commentName: text(field(comment, 'name')),
+    });
+  } catch {
+    throw new TypeError(ERROR);
+  }
+}
+
+/**
+ * Normalise one comment id the way the PROJECTION layer already does, and only that way.
+ *
+ * `projectQzoneOnebotCommentProjection` accepts a non-negative safe integer OR a string matching
+ * `ID`, and canonicalises the number to its decimal string (`:36-41`). A binding that compared raw
+ * values would therefore disagree with the page it was handed: the projection says `"12345"`, the
+ * platform said `12345`, and `===` says they differ.
+ *
+ * Deliberately NOT `String(value)`: that would turn `1.5`, `-1`, `NaN`, `true` and `{}` into ids.
+ * Anything the projection would refuse is refused here too, which is what keeps the two layers
+ * from drifting apart again.
+ */
+function normalizedCommentId(value) {
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 0) invalid();
+    value = String(value);
+  }
+  return text(value, ID);
+}
+
 function snapshotOwnNewEvent(targetInput, eventInput, selectedCommentIdInput) {
   const sourceTarget = record(targetInput);
   const sourceEvent = record(eventInput);

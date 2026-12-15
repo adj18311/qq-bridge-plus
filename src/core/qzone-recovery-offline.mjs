@@ -50,7 +50,7 @@ export function finishAuditedOfflineProbe(store, id, outcome, now, reason = 'oth
 }
 
 // Release a persisted claim only when the runtime can prove its adapter was
-// never invoked. This keeps the 24h opportunity available without recording a
+// never invoked. This keeps the recovery opportunity available without recording a
 // failed probe or changing either pause layer.
 export function releaseAuditedUnsentOfflineProbe(store, id, now, networkNotCalled) {
   if (!store || typeof store.update !== 'function' || !validId(id) ||

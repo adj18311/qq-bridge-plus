@@ -2,7 +2,6 @@
 // xhhmcp-watchdog.mjs —— XhhMCP（小黑盒 MCP）存活看守
 //
 // 背景（2026-10-29 事故）：
-//   XhhMCP 是 `D:\XhhMCP\XiaoheiheMcpServer.Http.exe`，监听 127.0.0.1:19489，供 DSH 的
 //   `mcp__xiaoheihe__*` 12 个工具使用。它**不是** Windows 服务、没有计划任务、也没有健康重启，
 //   唯一的持久启动点是开机启动项 `qqagent-xhh-mcp.vbs`。一旦它先挂、DSH 后启，DSH 侧的
 //   `mcp-xiaoheihe` 是 `failOnStartupError: false`（连不上就放弃、不重试）⇒ 12 个工具变成
@@ -13,7 +12,7 @@
 // 用法：
 //   node scripts/xhhmcp-watchdog.mjs            # 等价于 --check：探测 + 必要时重启（计划任务每分钟跑一次）
 //   node scripts/xhhmcp-watchdog.mjs --check
-//   node scripts/xhhmcp-watchdog.mjs --dry-run  # 只判定与记录，不真的重启
+//   node scripts/xhhmcp-watchdog.mjs --dry-run  # 只探测和判定，不落盘或重启
 //   node scripts/xhhmcp-watchdog.mjs --status   # 打印当前状态快照（只读）
 //
 // 退出码：0 = 正常/无事发生/已恢复；1 = 本轮重启后仍不健康（需要人看）；2 = 参数错误。
@@ -40,11 +39,11 @@ const REPO_ROOT = path.dirname(HERE);
 export const WATCHDOG_DEFAULTS = Object.freeze({
   host: '127.0.0.1',
   port: 19489,
-  exePath: 'D:\\XhhMCP\\XiaoheiheMcpServer.Http.exe',
-  workDir: 'D:\\XhhMCP',
-  dataDir: 'D:\\XhhMCP\\data',
-  chromiumPath: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-  userId: '105762184',
+  exePath: null,
+  workDir: null,
+  dataDir: null,
+  chromiumPath: null,
+  userId: null,
   stateFile: path.join(REPO_ROOT, 'state', 'xhhmcp-watchdog.json'),
   auditFile: path.join(REPO_ROOT, 'state', 'xhhmcp-watchdog.jsonl'),
   failureThreshold: 2,
@@ -186,7 +185,13 @@ export function restartService(cfg = WATCHDOG_DEFAULTS, { spawnImpl = spawn, bas
     windowsHide: true,
   });
   child.unref?.();
-  return { pid: child.pid ?? null };
+  // spawn emits asynchronously when executable or cwd is unusable. Do not
+  // terminate the watchdog on an uncaught child error.
+  if (typeof child.once !== 'function') return { pid: child.pid ?? null };
+  return new Promise((resolve,reject) => {
+    child.once('error',reject);
+    child.once('spawn',()=>resolve({pid:child.pid ?? null}));
+  });
 }
 
 function sleep(ms) {
@@ -214,7 +219,7 @@ export async function runCheck(deps = {}) {
 
   const { state, corrupt } = loadState(cfg.stateFile);
   const at = now();
-  if (corrupt) {
+  if (corrupt && !dryRun) {
     appendAudit(cfg.auditFile, { type: 'state-corrupt', at, note: '状态文件不可解析，按空状态继续看守' });
   }
 
@@ -223,6 +228,10 @@ export async function runCheck(deps = {}) {
   const decision = decideAction(state, reachable, at, cfg);
   result.action = decision.action;
   result.reason = decision.reason;
+  if (dryRun) {
+    if (decision.action === 'restart') result.action = 'restart-dry-run';
+    return result;
+  }
 
   if (reachable) {
     if (state.failures !== 0) {
@@ -257,17 +266,10 @@ export async function runCheck(deps = {}) {
   }
 
   // action === 'restart'
-  if (dryRun) {
-    appendAudit(cfg.auditFile, { type: 'restart-dry-run', at, failures: state.failures });
-    saveState(cfg.stateFile, state);
-    result.action = 'restart-dry-run';
-    return result;
-  }
-
   appendAudit(cfg.auditFile, { type: 'restart-attempt', at, failures: state.failures, exe: cfg.exePath });
   let pid = null;
   try {
-    const spawned = restart(cfg);
+    const spawned = await restart(cfg);
     pid = spawned?.pid ?? null;
     result.restarted = true;
     result.pid = pid;
@@ -307,7 +309,16 @@ export async function runCheck(deps = {}) {
 
 function readStatus(cfg) {
   const { state, corrupt } = loadState(cfg.stateFile);
-  return { ok: true, stateFile: cfg.stateFile, auditFile: cfg.auditFile, corrupt, state };
+  return { ok: true, enabled: cfg.enabled, stateFile: cfg.stateFile, auditFile: cfg.auditFile, corrupt, state };
+}
+
+export function watchdogEnabled(raw) {
+  if (raw == null || raw.trim() === '') return WATCHDOG_DEFAULTS.enabled;
+  switch (raw.trim().toLowerCase()) {
+    case 'true': return true;
+    case 'false': return false;
+    default: throw new Error('XHH_WATCHDOG_ENABLED must be true or false.');
+  }
 }
 
 async function main(argv = process.argv.slice(2)) {
@@ -318,13 +329,14 @@ async function main(argv = process.argv.slice(2)) {
     ['XHH_WATCHDOG_EXE', 'exePath'],
     ['XHH_WATCHDOG_WORKDIR', 'workDir'],
     ['XHH_WATCHDOG_DATA_DIR', 'dataDir'],
+    ['XHH_WATCHDOG_CHROMIUM', 'chromiumPath'],
+    ['XHH_WATCHDOG_USER_ID', 'userId'],
     ['XHH_WATCHDOG_STATE_FILE', 'stateFile'],
     ['XHH_WATCHDOG_AUDIT_FILE', 'auditFile'],
   ]) {
     if (typeof process.env[envKey] === 'string' && process.env[envKey] !== '') cfg[cfgKey] = process.env[envKey];
   }
   if (process.env.XHH_WATCHDOG_PORT) cfg.port = Number(process.env.XHH_WATCHDOG_PORT);
-  if (process.env.XHH_WATCHDOG_ENABLED === 'false') cfg.enabled = false;
   if (process.env.XHH_WATCHDOG_POST_RESTART_WAIT_MS) cfg.postRestartWaitMs = Number(process.env.XHH_WATCHDOG_POST_RESTART_WAIT_MS);
 
   let mode = 'check';
@@ -334,7 +346,7 @@ async function main(argv = process.argv.slice(2)) {
     else if (arg === '--status') mode = 'status';
     else if (arg === '--dry-run') { mode = 'check'; dryRun = true; }
     else if (arg === '--help' || arg === '-h') {
-      process.stdout.write('用法：node scripts/xhhmcp-watchdog.mjs [--check|--dry-run|--status]\n');
+      process.stdout.write('用法：node scripts/xhhmcp-watchdog.mjs [--check|--dry-run|--status]（默认启用；XHH_WATCHDOG_ENABLED=false 可关闭）\n');
       return 0;
     } else {
       process.stderr.write(`未知参数：${arg}\n`);
@@ -342,11 +354,39 @@ async function main(argv = process.argv.slice(2)) {
     }
   }
 
+  cfg.enabled = watchdogEnabled(process.env.XHH_WATCHDOG_ENABLED);
+
   if (mode === 'status') {
     process.stdout.write(`${JSON.stringify(readStatus(cfg), null, 2)}\n`);
     return 0;
   }
 
+  if (cfg.enabled) {
+    if (cfg.host !== '127.0.0.1' || !Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535) {
+      throw new Error('Watchdog requires a valid 127.0.0.1 service port.');
+    }
+    for (const key of ['stateFile', 'auditFile']) {
+      if (!path.isAbsolute(cfg[key])) throw new Error(key + ' must be an absolute path.');
+      const relative = path.relative(REPO_ROOT, cfg[key]);
+      if (!relative || path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) {
+        throw new Error(key + ' must stay inside this project.');
+      }
+      // Configured files may not follow a symlink/junction out of the project.
+      let existing = path.resolve(cfg[key]);
+      while (!fs.existsSync(existing)) existing = path.dirname(existing);
+      const actual = fs.realpathSync(existing);
+      const check = path.relative(fs.realpathSync(REPO_ROOT), actual);
+      if (path.isAbsolute(check) || check === '..' || check.startsWith('..' + path.sep)) throw new Error(key + ' resolves outside this project.');
+    }
+    if (!dryRun) {
+      for (const key of ['exePath','workDir','dataDir','chromiumPath']) {
+        if (!cfg[key] || !path.isAbsolute(cfg[key]) || !fs.existsSync(cfg[key])) throw new Error('Explicit existing path required: ' + key);
+      }
+      for (const key of ['exePath','chromiumPath']) if (!fs.statSync(cfg[key]).isFile() || path.extname(cfg[key]).toLowerCase() !== '.exe') throw new Error('Expected an executable: ' + key);
+      for (const key of ['workDir','dataDir']) if (!fs.statSync(cfg[key]).isDirectory()) throw new Error('Expected a directory: ' + key);
+      if (!/^[1-9][0-9]{4,19}$/.test(cfg.userId ?? '')) throw new Error('Explicit XHH_WATCHDOG_USER_ID required.');
+    }
+  }
   const result = await runCheck({ cfg, dryRun });
   // 计划任务每分钟跑一次：健康时保持安静，只在有动作时输出，避免刷日志。
   if (result.action !== 'noop' || result.exitCode !== 0) {

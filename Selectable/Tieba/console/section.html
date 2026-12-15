@@ -1,0 +1,30 @@
+<section id="section-tieba" data-page="tieba" class="card span-all">
+      <template data-nav-icon>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="133 39 1081 1081" width="18" height="18" display="block" focusable="false" fill="#fff">
+          <path fill="#6b6a6a" d="M674 39C1100 39 1208 150 1208 580S1100 1120 674 1120 139 1010 139 580 247 39 674 39Z"/>
+          <path d="M328 741V355C328 284 377 229 446 229H649Q658 229 658 238V741Q658 749 650 749H590Q582 749 582 741L581 305H454Q407 305 407 355L404 741Q404 749 396 749H336Q328 749 328 741Z"/>
+          <path d="M454 361Q454 355 461 355H526Q533 355 533 362V744C533 803 592 855 652 856Q659 856 659 863V931Q659 937 652 937C589 937 534 905 495 853C457 905 400 937 342 937Q336 937 336 931V863Q336 856 343 856C402 853 454 801 454 744Z"/>
+          <path fill-rule="evenodd" d="M777 237Q777 229 785 229H842Q850 229 850 237V303H1020Q1028 303 1028 311V369Q1028 377 1020 377H851V538H1021Q1029 538 1029 546V803C1029 890 976 940 900 940H711Q703 940 703 932L702 546Q702 538 710 538H777ZM783 613L780 860H899Q950 860 950 813V613Z"/>
+        </svg>
+      </template>
+      <h2 data-note="贴吧只读工具与自主巡逻">贴吧</h2>
+      <div class="meta"><b>只读：</b>本模块只提供 <code>qq_tieba_list</code> / <code>qq_tieba_read</code> 两个只读工具，不发帖、不回帖、不点赞、不登录。抓取走带 SSRF 防护的只读链路，节点图片以 URL 数组返回，由 MCP 侧按需下载。开关写在 <code>config.json</code> 的 <code>socialV2.tools</code>，保存后<b>立即生效</b>（不需要重启桥接）；已注册给 DSH 的工具 schema 要彻底消失，需等下次重启 DSH。</div>
+
+      <details class="settings-group" open><summary>工具开关（关闭即刻对该工具返回「工具未启用」）</summary><div class="settings-content">
+        <div class="v2-tool-list">
+          <label class="v2-tool-item"><input type="checkbox" id="tiebaToolList"> <span><b>qq_tieba_list</b><span class="meta">查看某个百度贴吧吧的帖子列表（只读）</span></span></label>
+          <label class="v2-tool-item"><input type="checkbox" id="tiebaToolRead"> <span><b>qq_tieba_read</b><span class="meta">读取某个贴吧帖子的正文楼层（只读）；楼层图片按「数量 / 4MiB / 25MiB」三档上限取，超出的会在正文里注明「未取」及张数</span></span></label>
+          <label class="v2-tool-item"><input type="checkbox" id="tiebaToolPatrol"> <span><b>自主逛贴吧（巡逻）</b><span class="meta">允许 AI 在回合里自己想看就去看；后台机会按北京时间 07:00–23:00 调度（单次最多前两页；每日上限以当前生效配置为准，静默时段 23:00–07:00 不主动逛）。关闭后只有用户明确要求时才能看</span></span></label>
+        </div>
+      </div></details>
+
+      <div class="row" style="margin-top:10px">
+        <button id="tiebaConfigSave">保存设置</button>
+        <button id="tiebaConfigReload" class="small">重新读取</button>
+        <span class="meta" id="tiebaConfigMsg"></span>
+      </div>
+
+      <h3 class="usage-h3">当前状态（只读）</h3>
+      <div class="meta">数据来自 <code>GET /api/socialV2/config</code> 的 <code>socialV2.tools</code> 与 <code>socialV2.patrol</code> 投影。本面板<b>不发起</b>任何贴吧抓取请求，也不读 cookie。</div>
+      <div class="tool-log-table" id="tiebaStatusTable">加载中…</div>
+    </section>

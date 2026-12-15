@@ -13,11 +13,16 @@
 //   · a row is now BOTH "which comment/author" and "how fresh": `at` is no longer metadata for `prune`
 //     alone, so a caller that writes this collection by hand is writing the number replies are judged
 //     on;
-//   · the producer still has no production caller and only covers `own-new-comment`, so in the current
-//     composition the collection is empty and every reply is refused `missing_comment_evidence`.
+//   · the producer is `qzone-live-friend-read.mjs`, and since 2026-11-26 it covers TWO scopes, not
+//     one: `own-new-comment` (host-attested event) and `plain-comments` with a named `comment_id`
+//     (platform-returned comment, no event required). Its rows are committed by the RUNTIME after
+//     the final ticket verification and the success audit, so a reader-side read alone writes
+//     nothing. See `commitReplyEvidenceCandidate` and the RO regression suite.
 //
-// The gate was complete; the WRITER was missing. This module is that writer — nothing more, and
-// nothing less.
+// The gate was complete; the WRITER was missing. This module is that writer, and since 2026-11-26
+// it has TWO ways in: the reader builds a candidate and the runtime commits it (the production
+// path), while `record()` remains the single write primitive behind both. Neither path can
+// authorise a reply on its own — the gate re-checks every row in full.
 //
 // WHAT IT IS NOT (read this before trusting a row)
 // ------------------------------------------------
@@ -36,26 +41,35 @@
 //     produces `missing_comment_evidence` / `comment_evidence_mismatch` and costs nothing.
 //   · **NOT audit.** No `state.audit` row is written, no quota unit is reserved, no clock is read.
 //
-// WHO CALLS IT (exactly one caller under `src/`, and why that placement matters)
+// WHO CALLS IT (exactly one importer under `src/`, and two call sites — read BOTH paragraphs)
 // -----------------------------------------------------------------------------
 // `qzone-live-friend-read.mjs` is the ONLY importer in `src/` (pinned by
-// `scripts/test-qzone-live-friend-read-evidence.mjs` LFR-EV-10). It records ONE row on the
-// `read_comments` success path, from `bindAuthorizedOwnNewQzoneComment`, and only after the read,
-// the post-I/O proof/epoch recheck, the synchronous `current()` recheck, the projection filter, the
-// `finishScope` lease close AND the post-lease policy/audit recheck have ALL succeeded. Therefore:
+// `scripts/test-qzone-live-friend-read-evidence.mjs` LFR-EV-10). It is NOT the writer: since
+// 2026-11-26 (codex ruling) the reader only BUILDS a candidate, and the RUNTIME commits it via
+// `commitReplyEvidenceCandidate` — after its final ticket verification and its success audit. That
+// function lives in the same module, so this file's bytes are still written through exactly one
+// importer, but the moment of the write is the runtime's, not the reader's. Therefore:
 //
-//   · **Only `scope.kind === 'own-new-comment'` produces evidence.** It is the one branch carrying a
-//     host-verified `event` (isNew / selfId === botQq / author / postId / commentId agreement) PLUS
-//     an authorization limited to a single comment. `read_posts` (friend / admin / shared /
-//     own-history) has no comment identity at all, and every other `read_comments` scope kind is
-//     refused before dispatch, so neither can reach this module. If a plain comment-page read is
-//     ever added it must NOT be allowed to call `record()`: without a trusted event and one named
-//     comment there is no honest projection to write.
+//   · **Two scopes produce evidence, and only two.**
+//     (a) `scope.kind === 'own-new-comment'` — carries a host-verified `event` (isNew /
+//         selfId === botQq / author / postId / commentId agreement) plus an authorization limited
+//         to a single comment. This is the STRONGER claim: it says the comment is NEW.
+//     (b) `plain-comments` WITH a caller-named `comment_id` (added 2026-11-26 on the operator's
+//         ruling) — carries no event, so it proves only that the platform returned that comment
+//         for the post this read was allowed to query. The comment id must appear EXACTLY ONCE in
+//         the response; author and display name come from those same bytes. It is the WEAKER
+//         claim and the weaker THREAT MODEL: it stops the MODEL inventing a comment, not
+//         in-process code forging a projection (which no binding here can stop — see above).
+//     A `plain-comments` read WITHOUT `comment_id` is an ordinary page read and records NOTHING.
+//     `read_posts` (friend / admin / shared / own-history) has no comment identity at all, and
+//     every other `read_comments` scope kind is refused before dispatch, so neither can reach
+//     this module.
 //   · A row is written only for a SUCCESSFUL read; a failed read writes nothing. Absence of a row can
 //     only make a reply be REFUSED — never authorised.
 //   · It writes through the handle it was constructed with, NOT a store of its own. A producer built
 //     over a different handle than the reservation layer uses would write rows the gate never sees;
-//     `qzone-live-friend-read.mjs` passes its own `store` for exactly that reason.
+//     `qzone-live-friend-read.mjs` passes its own `store`, and the runtime hands the SAME handle to
+//     `commitReplyEvidenceCandidate`, for exactly that reason.
 //
 // ── MAPPING: trusted projection -> `state.commentEvidence` row ──────────────────────────────
 // Verified by reading `qzone-comment-binding-offline.mjs:115-123` (the `bind()` return) and the

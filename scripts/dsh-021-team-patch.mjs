@@ -1,24 +1,11 @@
-// DSH 0.2.1 Team 适配片段的部署逻辑（F.2）。
-//
-// 为什么需要这段：DSH 0.2.1 把原生 Team 工具安装进每个 Agent 自己的 scope，
-// qq-tool-restrict 的全局 restrict 管不到；profile 必须禁用 tool-agent-team 并插入
-// qq-agent-presets/qq-native-team-filter.mjs。该片段只对 0.2.1+ 有效，所以不能
-// 放进通用 bundle，只能由 setup-dsh.mjs 按版本部署。
-//
-// 设计约束：
-//   · mergeTeamPatch() 是纯函数：只吃字符串、只吐字符串 + 诊断，便于单测；
-//   · 幂等：两个操作都在就一个字节都不改；
-//   · 非破坏：只把缺失的操作追加到文件末尾，绝不重排/重写既有条目；
-//   · 版本门控：ASAR 读不到版本就跳过，绝不猜；
-//   · 备份 + 原子替换：由 scripts/file-io.mjs 统一提供。
-//
-// 生产写入路径：prepareTeamPatchDeployment() 只在内存里合并，setup-dsh.mjs 再把
-// 合并结果交给 MCP 同步一起原子写入（一次 setup 只写一次 profile）。
-// deployTeamPatch() 是同一流程的独立落盘版本，供测试与单独调用。
+// Windows desktop: choose one verified Team adapter. Keep the legacy file
+// name for setup/import compatibility. Merge in memory before the combined
+// MCP/profile write. A managed upgrade must never replace user Team config.
+import { isDeepStrictEqual } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'js-yaml';
-import { discoverDshAsar, readDshVersionFromAsar } from './dsh-asar.mjs';
+import { discoverDshAsar, readDshVersionFromAsar, readDshAsarEntry } from './dsh-asar.mjs';
 import { backupBeforeOverwrite, writeFileAtomic } from './file-io.mjs';
 
 export const TEAM_ENTRY_ID = 'tool-agent-team';
@@ -96,45 +83,51 @@ function envEnabled(env, name) {
   return value === '1' || value === 'true' || value === 'yes';
 }
 
-/**
- * Decide whether the 0.2.1 fragment may be deployed. Pure policy: no I/O unless
- * `versionInfo` is omitted, in which case the ASAR is read exactly once.
- * Precedence: explicit skip > explicit force > version gate.
- */
+// Version enables a candidate adapter, not deployment. The ASAR package and
+// plugin file are checked separately before any profile change.
+const RC2 = '0.3.0-rc.2';
+const LEGACY_PACKAGE = '@deepseek-ai/dsh-experimental-tool-agent-team';
+const RC2_PACKAGE = '@deepseek-ai/dsh-tool-agent-team';
+const BLOCKED = (reason) => ({ deploy: false, blocked: true, forced: false, reason });
 export function planTeamPatchDeployment({ versionInfo, archive, env = process.env } = {}) {
-  if (envEnabled(env, SKIP_ENV)) {
-    return { deploy: false, forced: false, reason: `${SKIP_ENV}=1：按环境变量显式跳过 DSH 0.2.1 Team 片段` };
-  }
-  if (envEnabled(env, FORCE_ENV)) {
-    return {
-      deploy: true,
-      forced: true,
-      reason: `${FORCE_ENV}=1：跳过版本门控强制部署（仅用于明确知道目标版本的场景）`,
-    };
-  }
   const info = versionInfo ?? detectDshVersion({ archive, env });
-  if (!info || info.status !== 'detected') {
-    return {
-      deploy: false,
-      forced: false,
-      reason: `无法读取 DSH 版本：${info?.reason ?? '未知原因'}；跳过部署（不猜测版本，避免装到老版本上）`,
-    };
+  const parsed = info?.status === 'detected' && parseDshVersion(info.version);
+  if (!parsed) return BLOCKED('无法确认 DSH 版本：' + (info?.reason ?? '版本不可用'));
+  const version = parsed.raw.replace(/^v/, '');
+  if (/^0\.(?:1\.(?:[7-9]|[1-9]\d+)|2\.0)(?:[-+].*)?$/.test(version)) {
+    return { deploy: false, forced: false, version, reason: 'DSH ' + version + ' 早于此 Team 适配' };
   }
-  if (!isDshAtLeast(info.parsed)) {
-    return {
-      deploy: false,
-      forced: false,
-      version: info.version,
-      reason: `检测到 DSH ${info.version}（${info.source}）< 0.2.1：片段仅适用于 0.2.1+，跳过`,
-    };
+  const rc2 = version === RC2;
+  if (!rc2 && !/^0\.2\.[12](?:[-+].*)?$/.test(version)) return BLOCKED('未支持的 DSH Team 版本 ' + version);
+  if (envEnabled(env, SKIP_ENV) || envEnabled(env, FORCE_ENV)) {
+    return BLOCKED('不允许跳过或强制覆盖 Team 适配；请取消 ' + SKIP_ENV + ' 和 ' + FORCE_ENV);
   }
-  return {
-    deploy: true,
-    forced: false,
-    version: info.version,
-    source: info.source,
-    reason: `检测到 DSH ${info.version}（${info.source}）>= 0.2.1`,
-  };
+  const packageName = rc2 ? RC2_PACKAGE : LEGACY_PACKAGE;
+  return { deploy: true, forced: false, version, source: info.source, packageName,
+    adapter: rc2 ? 'rc2' : 'legacy', archive: info.archive ?? archive ?? env.DSH_INSTALL_ASAR,
+    reason: 'DSH ' + version + ' → ' + packageName };
+}
+
+function checkAdapter(plan, fragmentFile) {
+  if (!plan.archive) throw new Error('Team 适配：缺少 ASAR，无法确认 ' + plan.packageName);
+  const base = 'dsh/node_modules/' + plan.packageName + '/';
+  const meta = JSON.parse(readDshAsarEntry(plan.archive, base + 'package.json') ?? 'null');
+  if (meta?.name !== plan.packageName || meta.version !== plan.version) {
+    throw new Error('Team 适配：缺包或身份不符，需要 ' + plan.packageName + '@' + plan.version);
+  }
+  const file = plan.adapter === 'rc2'
+    ? path.join(path.dirname(fragmentFile), 'dsh-030rc2-team.patch.yml') : fragmentFile;
+  const text = readTeamFragment(file);
+  const fragment = parseTeamFragment(text);
+  if (!isDeepStrictEqual(fragment.filterEntry, managedFilter(plan.adapter))) {
+    throw new Error('Team 适配：片段与所选宿主不匹配');
+  }
+  for (const plugin of [path.basename(fragment.filterEntry.name), 'qq-team-tools-context.mjs']) {
+    if (!fs.statSync(path.join(path.dirname(file), '..', plugin)).isFile()) {
+      throw new Error('Team 适配：插件文件无效 ' + plugin);
+    }
+  }
+  return text;
 }
 
 export function stripBom(text) {
@@ -214,75 +207,88 @@ export function parseTeamFragment(fragmentText) {
   return { disableOp: clone(disableOp), insertOp: clone(insertOp), filterEntry: clone(filterEntry) };
 }
 
-/**
- * Pure merge: original profile patch text + fragment text (+ optional "already
- * applied" hint) -> new text + diagnostics. No filesystem access.
- *
- * The only mutation is appending the missing operation(s) at the end of the file.
- * Existing entries, their order, comments and the fragment's own contents are kept.
- * When both operations are already present the input is returned byte-for-byte.
- */
-export function mergeTeamPatch(originalText, fragmentText, { applied } = {}) {
-  const source = stripBom(originalText);
-  if (applied === true) {
-    return {
-      text: source,
-      changed: false,
-      diagnostics: {
-        action: 'unchanged',
-        reason: 'already-applied',
-        addedDisable: false,
-        addedFilter: false,
-      },
-    };
-  }
-  const fragment = parseTeamFragment(fragmentText);
-  const repaired = repairBareRootArray(source);
-  const state = inspectTeamPatch(repaired);
-  if (state.hasDisable && state.hasFilter) {
-    return {
-      text: source,
-      changed: false,
-      diagnostics: {
-        action: 'unchanged',
-        reason: 'complete',
-        addedDisable: false,
-        addedFilter: false,
-        alreadyDisabled: true,
-        alreadyFiltered: true,
-        filterCount: state.filterCount,
-        operationsBefore: state.operations,
-        operationsAfter: state.operations,
-      },
-    };
-  }
-  let base = repaired;
-  const newline = source.includes('\r\n') ? '\r\n' : '\n';
-  // A root `[]` followed by block items is invalid YAML; drop that line, keep comments.
-  if (state.operations === 0 && /^[ \t]*\[\][ \t]*$/m.test(base)) {
-    base = base.split(/\r?\n/).filter((line) => !/^[ \t]*\[\][ \t]*$/.test(line)).join(newline);
-  }
-  const missing = [];
-  if (!state.hasDisable) missing.push(fragment.disableOp);
-  if (!state.hasFilter) missing.push(fragment.insertOp);
-  const block = yaml.dump(missing, { lineWidth: -1, noRefs: true }).replace(/\n/g, newline);
-  const header = `# === qq-bridge DSH 0.2.1 Team adaptation (managed by scripts/setup-dsh.mjs) ===${newline}`;
-  const separator = base.length === 0 ? '' : (base.endsWith(newline) ? newline : `${newline}${newline}`);
-  const text = `${base}${separator}${header}${block}`;
+function managedFilter(adapter) {
+  const rc2 = adapter === 'rc2';
   return {
-    text,
-    changed: text !== source,
-    diagnostics: {
-      action: missing.length === 2 ? 'inserted' : 'completed',
-      addedDisable: !state.hasDisable,
-      addedFilter: !state.hasFilter,
-      alreadyDisabled: state.hasDisable,
-      alreadyFiltered: state.hasFilter,
-      filterCount: state.filterCount,
-      operationsBefore: state.operations,
-      operationsAfter: state.operations + missing.length,
-    },
+    id: FILTER_ENTRY_ID,
+    name: rc2 ? 'qq-agent-presets/qq-native-team-filter-rc2.mjs' : 'qq-agent-presets/qq-native-team-filter.mjs',
+    config: rc2 ? {} : { freshProvider: 'spawn', forkProvider: 'fork' },
   };
+}
+
+const exactDisable = { id: TEAM_ENTRY_ID, disabled: true };
+const conflict = (why) => { throw new Error('Team 适配归属不明，暂停迁移：' + why); };
+function managedState(operations) {
+  let disabled = -1;
+  let filter = -1;
+  for (const [index, op] of operations.entries()) {
+    if (op.id === TEAM_ENTRY_ID) {
+      if (disabled >= 0 || !isDeepStrictEqual(op, exactDisable)) conflict('重复或自定义 tool-agent-team 操作');
+      disabled = index;
+    }
+    if (op.id === FILTER_ENTRY_ID) conflict('额外的过滤器覆盖项');
+    for (const entry of op.insert ?? []) {
+      const name = entry?.name;
+      if (entry?.id !== FILTER_ENTRY_ID) {
+        if (entry?.id === TEAM_ENTRY_ID || [RC2_PACKAGE, LEGACY_PACKAGE, managedFilter('rc2').name,
+          managedFilter('legacy').name].includes(name)) conflict('另有团队工具或过滤器');
+        continue;
+      }
+      if (filter >= 0 || !isDeepStrictEqual(op, { insert: [entry] })
+          || !['legacy', 'rc2'].some((key) => isDeepStrictEqual(entry, managedFilter(key)))) {
+        conflict('重复过滤器，或插件路径、配置、插入位置存在自定义差异');
+      }
+      filter = index;
+    }
+  }
+  if (filter >= 0 && filter !== disabled + 1 || filter >= 0 && disabled < 0) {
+    conflict('过滤器不在桥接管理的相邻操作内');
+  }
+  return { disabled, filter };
+}
+
+// Old setup re-dumps the profile, stripping comments. Only its exact pair of
+// adjacent operations identifies the managed adapter. Never rewrite mixed ops.
+export function mergeTeamPatch(originalText, fragmentText) {
+  const source = stripBom(originalText);
+  const repaired = repairBareRootArray(source);
+  const fragment = parseTeamFragment(fragmentText);
+  const template = parsePatchArray(fragmentText, 'Team 片段');
+  if (template.length !== 2 || managedState(template).filter !== 1) conflict('片段操作不完整');
+  const operations = parsePatchArray(repaired, 'profile patch');
+  const { disabled, filter } = managedState(operations);
+  const newline = source.includes('\r\n') ? '\r\n' : '\n';
+  const render = (ops) => yaml.dump(ops, { lineWidth: -1, noRefs: true }).replace(/\n/g, newline);
+  let text = repaired;
+  let action = 'unchanged';
+  if (filter >= 0) {
+    if (!isDeepStrictEqual(operations[filter], fragment.insertOp)) {
+      const pair = operations.slice(disabled, filter + 1);
+      const block = render(pair).trimEnd();
+      const at = repaired.indexOf(block);
+      const after = repaired.slice(at + block.length);
+      if (at < 0 || (at && repaired[at - 1] !== '\n') || repaired.lastIndexOf(block) !== at
+          || (after && !after.startsWith(newline))) conflict('桥接片段格式、注释或内容不符');
+      text = repaired.slice(0, at) + render(template).trimEnd() + after;
+      operations[filter] = fragment.insertOp;
+      action = 'migrated';
+    }
+  } else {
+    // A standalone disable may have been intentional: never commandeer it.
+    if (disabled >= 0) conflict('仅有原生工具禁用项，未确认由桥接管理');
+    if (!operations.length) text = text.replace(/^[ \t]*\[\][ \t]*$/m, '');
+    const separator = !text ? '' : text.endsWith(newline) ? newline : newline + newline;
+    text += separator + '# === qq-bridge Team adaptation (managed by scripts/setup-dsh.mjs) ===' + newline + render(template);
+    operations.push(...template);
+    action = 'inserted';
+  }
+  if (!isDeepStrictEqual(parsePatchArray(text, 'merged profile'), operations)) conflict('合并后出现预期外差异');
+  return { text, changed: text !== source, diagnostics: {
+    action, addedDisable: disabled < 0, addedFilter: filter < 0,
+    alreadyDisabled: disabled >= 0, alreadyFiltered: filter >= 0,
+    filterCount: filter >= 0 ? 1 : 0,
+    operationsBefore: operations.length - (filter < 0 ? 2 : 0), operationsAfter: operations.length,
+  } };
 }
 
 function readPatchIfExists(file) {
@@ -298,7 +304,7 @@ function readTeamFragment(file) {
   try {
     return fs.readFileSync(file, 'utf8');
   } catch (error) {
-    throw new Error(`DSH 0.2.1 Team 片段文件缺失或不可读：${file}（${error?.code ?? error?.message}）；拒绝静默跳过`, { cause: error });
+    throw new Error(`DSH Team 片段文件缺失或不可读：${file}（${error?.code ?? error?.message}）；拒绝静默跳过`, { cause: error });
   }
 }
 
@@ -318,24 +324,22 @@ export function prepareTeamPatchDeployment({
   if (typeof patchFile !== 'string' || !patchFile) throw new Error('prepareTeamPatchDeployment: patchFile 必填');
   if (typeof fragmentFile !== 'string' || !fragmentFile) throw new Error('prepareTeamPatchDeployment: fragmentFile 必填');
   const plan = planTeamPatchDeployment({ versionInfo, archive, env });
+  if (plan.blocked) throw new Error(plan.reason);
   if (!plan.deploy) {
-    log(`DSH 0.2.1 Team 片段：跳过（${plan.reason}）`);
+    log(`DSH Team 片段：跳过（${plan.reason}）`);
     return { deployed: false, changed: false, plan, text: text ?? readPatchIfExists(patchFile), diagnostics: null };
   }
-  log(`DSH 0.2.1 Team 片段：${plan.reason}`);
-  const fragmentText = readTeamFragment(fragmentFile);
+  log(`DSH Team 片段：${plan.reason}`);
+  const fragmentText = checkAdapter(plan, fragmentFile);
   const original = text ?? readPatchIfExists(patchFile);
-  const current = inspectTeamPatch(repairBareRootArray(original));
-  const merge = mergeTeamPatch(original, fragmentText, {
-    applied: current.hasDisable && current.hasFilter,
-  });
+  const merge = mergeTeamPatch(original, fragmentText);
   if (merge.changed) {
-    const parts = [];
+    const parts = merge.diagnostics.action === 'migrated' ? ['managed filter → ' + plan.adapter] : [];
     if (merge.diagnostics.addedDisable) parts.push(`disabled: true（${TEAM_ENTRY_ID}）`);
     if (merge.diagnostics.addedFilter) parts.push(FILTER_ENTRY_ID);
-    log(`DSH 0.2.1 Team 片段：需要部署（追加 ${parts.join(' + ')}）`);
+    log(`DSH Team 片段：需要部署（更新 ${parts.join(' + ')}）`);
   } else {
-    log('DSH 0.2.1 Team 片段：已部署且完整（disable + filter 均在），未改动（幂等）');
+    log('DSH Team 片段：已部署且完整（disable + filter 均在），未改动（幂等）');
   }
   return { deployed: true, changed: merge.changed, plan, text: merge.text, diagnostics: merge.diagnostics };
 }
@@ -356,6 +360,6 @@ export function deployTeamPatch(options = {}) {
   if (backupFile) log(`备份：${backupFile}`);
   else log('备份：无（原文件不存在，无需备份）');
   writeFileAtomic(patchFile, prepared.text);
-  log(`DSH 0.2.1 Team 片段：已写入 ${patchFile}`);
+  log(`DSH Team 片段：已写入 ${patchFile}`);
   return { ...prepared, written: true, backupFile };
 }

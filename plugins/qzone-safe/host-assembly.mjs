@@ -86,11 +86,12 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { createQzonePluginHostRuntime } from '../../src/core/qzone-plugin-host-runtime.mjs';
+import { createQzonePluginHostRuntime } from './plugin-host-runtime.mjs';
+import { beijingDay } from '../../src/core/qzone-policy-offline.mjs';
 import { openOfflineStore } from '../../src/core/qzone-store-offline.mjs';
 import { initializeReplayState } from '../../src/core/qzone-replay-claim-offline.mjs';
 import { createOfflineWritePath } from '../../src/core/qzone-write-path-offline.mjs';
-import { createQzoneApprovalIpcClient } from '../../src/core/qzone-approval-ipc-client.mjs';
+import { createQzoneApprovalIpcClient } from './approval-ipc-client.mjs';
 import { createQzoneWriteAudit } from '../../src/core/qzone-write-audit-offline.mjs';
 import { projectQzoneWriteResult } from '../../src/core/qzone-onebot-write-result.mjs';
 import { createOnebotViaBridge } from './onebot-via-bridge.mjs';
@@ -209,6 +210,115 @@ function requirePolicyState(initialState) {
     throw new TypeError('qzone host assembly initialState needs a tools record');
   }
   return initialState;
+}
+
+// Only operational collections are backfilled. Permissions, limits, patrol windows,
+// pause/probe state and the write ledger always belong to the stored policy.
+function completeReadState(state, timestamp) {
+  requirePolicyState(state);
+  const missing = key => !Object.hasOwn(state, key);
+  const hasEntries = value => isPlainRecord(value) && Object.keys(value).length > 0;
+  for (const key of ['notices', 'audit']) {
+    if (!missing(key) && !Array.isArray(state[key])) throw new TypeError('invalid qzone state: ' + key);
+  }
+  for (const key of ['readAttempts', 'readOutcomes', 'usedOpportunities']) {
+    if (!missing(key) && !isPlainRecord(state[key])) throw new TypeError('invalid qzone state: ' + key);
+  }
+  for (const key of ['reads', 'writes', 'todayBrowses']) {
+    if (!missing(key) && (!Number.isSafeInteger(state[key]) || state[key] < 0)) {
+      throw new TypeError('invalid qzone counter: ' + key);
+    }
+  }
+  if (!missing('lastBrowseAt') && state.lastBrowseAt !== null && !Number.isFinite(state.lastBrowseAt)) {
+    throw new TypeError('invalid qzone state: lastBrowseAt');
+  }
+  if (!missing('browseDay')) {
+    const day = state.browseDay;
+    const time = Date.parse(String(day) + 'T00:00:00Z');
+    if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+        !Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== day) {
+      throw new TypeError('invalid qzone state: browseDay');
+    }
+  }
+
+  // A partially lost history cannot safely be interpreted as unused quota or an
+  // empty set of processed requests. An absent notice queue alone is repairable.
+  const audit = state.audit ?? [];
+  const patrol = state.todayBrowses > 0 || state.lastBrowseAt != null || hasEntries(state.usedOpportunities) ||
+    audit.some(row => row?.record?.source === 'patrol' && /^read_/.test(row?.record?.action));
+  // usedReadKeys is claimed before friendship checks, even if reservation
+  // later fails for lack of read state. Preserve and validate replay keys in
+  // initializeReplayState, without counting them as reservations or usage.
+  const readHistory = patrol || hasEntries(state.readAttempts) || hasEntries(state.readOutcomes) ||
+    audit.some(row => /^read(:|_intent_)/.test(row?.id));
+  // A legacy quota-only seed can contain used units without a failure counter.
+  // Preserve those units and all pause flags. Never infer failures from usage.
+  const writeHistory = hasEntries(state.outcomes) || hasEntries(state.ledger?.reservations) ||
+    state.writeAudit?.length > 0 || audit.some(row => /^(write:|write_intent_)/.test(row?.id));
+  const hasUsage = Object.values(state.ledger?.used ?? {}).some(value => value > 0);
+  if ((patrol && ['usedOpportunities', 'browseDay', 'todayBrowses', 'lastBrowseAt'].some(missing)) ||
+      (readHistory && ['readAttempts', 'readOutcomes', 'reads', 'audit'].some(missing)) ||
+      (writeHistory && ['writes', 'audit'].some(missing)) || (hasUsage && missing('audit'))) {
+    throw new TypeError('incomplete qzone state with existing history; restore the missing records');
+  }
+  const defaults = { notices: [], audit: [], readAttempts: {}, readOutcomes: {}, usedOpportunities: {},
+    browseDay: beijingDay(timestamp), todayBrowses: 0, lastBrowseAt: null, reads: 0, writes: 0 };
+  const next = { ...state };
+  for (const [key, value] of Object.entries(defaults)) if (missing(key)) next[key] = value;
+  return next;
+}
+
+// One SQLite transaction covers binding, read/write records and replay protection.
+// A rejected migration leaves the logical row intact, including pending operations.
+function initializeAssemblyState(store, expected, timestamp) {
+  let identityBinding, outcomesInit;
+  // Returning the original object would still issue UPDATE. Roll back a
+  // diagnostic refusal without touching another account's row or its triggers.
+  const refused = new Error('qzone assembly refused the stored state');
+  const initialize = state => {
+    const { botQq, selfId } = state;
+    const fresh = botQq === undefined && selfId === undefined;
+    const matches = String(botQq) === expected && String(selfId) === expected;
+    const corrupt = Object.hasOwn(state, 'outcomes') && !isPlainRecord(state.outcomes);
+    if (!fresh && !matches) {
+      identityBinding = Object.freeze({ ok: false, action: 'conflict', expected, found: Object.freeze({
+        botQq: botQq === undefined ? null : String(botQq), selfId: selfId === undefined ? null : String(selfId),
+      }) });
+    }
+    if (corrupt) {
+      outcomesInit = Object.freeze({ ok: false, action: 'corrupt',
+        detail: 'state.outcomes is not a plain object; left UNTOUCHED. Restore it before dispatch.',
+        found: Object.freeze({ type: state.outcomes === null ? 'null' : Array.isArray(state.outcomes) ? 'array' : typeof state.outcomes }),
+      });
+    }
+    if (identityBinding || outcomesInit) {
+      const skipped = Object.freeze({ ok: false, action: 'skipped' });
+      identityBinding ??= matches ? Object.freeze({ ok: true, action: 'kept' }) : skipped;
+      outcomesInit ??= skipped;
+      throw refused;
+    }
+
+    let next = completeReadState(state, timestamp);
+    if (fresh) {
+      next.botQq = next.selfId = expected;
+      identityBinding = Object.freeze({ ok: true, action: 'initialized', botQq: expected });
+    } else identityBinding = Object.freeze({ ok: true, action: 'kept' });
+    const installOutcomes = !Object.hasOwn(next, 'outcomes');
+    if (installOutcomes) next.outcomes = {};
+    outcomesInit = Object.freeze({ ok: true, action: installOutcomes ? 'initialized' : 'kept' });
+    const replay = initializeReplayState({
+      read: () => next,
+      update(fn) { next = fn(next); },
+    }, { now: timestamp });
+    if (replay?.ok !== true) {
+      throw new Error('qzone host assembly could not initialize the replay collection: ' + (replay?.reason ?? 'unknown'));
+    }
+    return next;
+  };
+  try { store.update(initialize); } catch (error) {
+    if (error !== refused) throw error;
+  }
+  return { identityBinding, outcomesInit };
 }
 
 function requireStateDir(value) {
@@ -341,113 +451,14 @@ export function createQzoneHostAssembly(options = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const store = openOfflineStore(file, initialState);
 
-  // ── 1b. bind the EXPECTED bot account into the durable state, once ─────────────────────────
-  //
-  // WHY: the recovery probe refuses to run unless the persisted state names the account it is
-  // operating on (`matchesBot` compares state.botQq/state.selfId against the configured botQq).
-  // Fresh databases came up with neither field, so every probe answered identity_mismatch.
-  // This closes that gap in ONE place for new and existing files alike, instead of seeding
-  // initialState (which only applies to a file being created) plus a second migration script.
-  //
-  // WHAT THIS VALUE IS — AND IS NOT: it is the account this assembly was CONFIGURED to speak
-  // for, nothing more. It is NOT proof that the live connection is that account — that is
-  // attested separately by the probe's own get_login_info, and by the connection-epoch guard.
-  // So writing it here does not weaken matchesBot; the comment above that function already says
-  // plainly that comparing persisted strings cannot detect ABA.
-  //
-  // A CONFLICT IS REPORTED, NEVER OVERWRITTEN: if either field already holds a different
-  // account, or a malformed value, this leaves the database completely untouched (no quota,
-  // pause or audit is reset either) and records the mismatch for the caller.
-  const expectedIdentity = String(botQq);
-  let identityBinding = Object.freeze({ ok: true, action: 'none' });
+  let identityBinding, outcomesInit;
   try {
-    store.update(state => {
-      const read = (key) => (state !== null && typeof state === 'object' ? state[key] : undefined);
-      const currentBot = read('botQq');
-      const currentSelf = read('selfId');
-      const missing = currentBot === undefined && currentSelf === undefined;
-      const matches = String(currentBot) === expectedIdentity && String(currentSelf) === expectedIdentity;
-      if (matches) { identityBinding = Object.freeze({ ok: true, action: 'kept' }); return state; }
-      // Absent on BOTH fields: initialise. A half-written pair counts as a conflict below,
-      // because guessing which half is authoritative would silently pick an account.
-      if (missing) {
-        identityBinding = Object.freeze({ ok: true, action: 'initialized', botQq: expectedIdentity });
-        return { ...state, botQq: expectedIdentity, selfId: expectedIdentity };
-      }
-      identityBinding = Object.freeze({
-        ok: false,
-        action: 'conflict',
-        expected: expectedIdentity,
-        found: Object.freeze({ botQq: currentBot === undefined ? null : String(currentBot), selfId: currentSelf === undefined ? null : String(currentSelf) }),
-      });
-      return state;
-    });
+    ({ identityBinding, outcomesInit } = initializeAssemblyState(store, String(botQq), now()));
   } catch (error) {
-    // A store that cannot be updated must not be silently treated as "identity bound": the
-    // probe will then report identity_mismatch on its own, which is the honest outcome.
-    identityBinding = Object.freeze({ ok: false, action: 'failed', detail: String(error?.message ?? error) });
+    try { store.close(); } catch { /* keep the original error */ }
+    throw error;
   }
-
-  // ── 1c. G1 settlement prerequisite: make sure `state.outcomes` EXISTS ──────────────────────
-  //
-  // WHY THIS IS HERE AND NOT IN `initialState`: `initialState` only applies to a database file
-  // being CREATED (`openOfflineStore` inserts it once, on first open). Every database that already
-  // exists — which is every real installation — never sees it again, so a field missing from an old
-  // file stays missing forever. Seeding plus a one-off migration script would be two mechanisms
-  // answering one question; this single idempotent step answers it for new and existing files alike
-  // (same reasoning as the identity binding in 1b, and the same placement: BEFORE anything that
-  // could write).
-  //
-  // WHAT BREAKS WITHOUT IT — this is not cosmetic. `settleOfflineWrite`/`settleOfflineRead`
-  // (`qzone-settlement-offline.mjs:40-46`) refuse to run unless
-  // `state.outcomes` is a non-array object, throwing
-  // `TypeError: missing reservation or invalid settlement state`. So EVERY G1 settlement — the step
-  // that records a write's outcome, advances the failure breaker and enqueues the pause notice —
-  // fails closed with a type error, and the reservation can never be settled. It must therefore be
-  // in place BEFORE the write chain is wired (this function has not built it yet at this point).
-  //
-  // WHAT IT DOES **NOT** DO, and this is deliberate rather than overlooked:
-  //   · it does NOT add `pauseCycles`, `dispatchClaims`, `readOutcomes` or ANY other field. One
-  //     missing field is a known, measured fault; "repair whatever looks absent" would turn this
-  //     into a silent schema upgrader that writes state nobody reviewed.
-  //   · it does NOT reset, merge or normalise anything that already exists — no quota, no pause, no
-  //     ledger, no audit, no notice. If `outcomes` is present it is left exactly as found.
-  //
-  // A CORRUPT VALUE IS REPORTED, NEVER REPAIRED: `null`, an array or a primitive is NOT "missing"
-  // (something wrote it, so overwriting would destroy the evidence of what went wrong) and it is not
-  // usable either. The database is left byte-identical and the conflict is surfaced through
-  // `describe().outcomesInit`, mirroring how `identityBinding` reports a mismatch.
-  let outcomesInit = Object.freeze({ ok: true, action: 'none' });
-  try {
-    store.update(state => {
-      const present = state !== null && typeof state === 'object' && Object.hasOwn(state, 'outcomes');
-      if (!present) {
-        // The ONLY write this step performs: an empty, plain record. Spread first so every existing
-        // field (ledger / notices / audit / readOutcomes / …) is carried over untouched.
-        outcomesInit = Object.freeze({ ok: true, action: 'initialized' });
-        return { ...state, outcomes: {} };
-      }
-      if (isPlainRecord(state.outcomes)) {
-        outcomesInit = Object.freeze({ ok: true, action: 'kept' });
-        return state;
-      }
-      outcomesInit = Object.freeze({
-        ok: false,
-        action: 'corrupt',
-        detail: 'state.outcomes exists but is not a plain object; left UNTOUCHED because overwriting it '
-          + 'would erase the evidence of whatever wrote it. G1 settlement will refuse until a human '
-          + 'repairs it (qzone-settlement-offline.mjs requires a non-array object).',
-        found: Object.freeze({
-          type: state.outcomes === null ? 'null' : (Array.isArray(state.outcomes) ? 'array' : typeof state.outcomes),
-        }),
-      });
-      return state;
-    });
-  } catch (error) {
-    // A store that cannot be updated must not be reported as "outcomes ready": the marker says so,
-    // and the settlement path will then fail loudly on its own.
-    outcomesInit = Object.freeze({ ok: false, action: 'failed', detail: String(error?.message ?? error) });
-  }
+  const stateReady = identityBinding.ok && outcomesInit.ok;
 
   /**
    * Observe a promise that is deliberately not awaited (`close()` is async and infallible by
@@ -480,8 +491,35 @@ export function createQzoneHostAssembly(options = {}) {
    */
   let approveOperation = () => true;
   let transport = null;
+  let connection = null;
+  let invalidatedConnection = false;
+  // One assembly owns one ledger generation. A different connection requires
+  // a fresh assembly, not a silent reset of old authorization or replay state.
+  async function verifyConnection() {
+    if (!stateReady || invalidatedConnection) return false;
+    const fresh = await transport.readConnection();
+    if (invalidatedConnection || !fresh) return false;
+    if (fresh.account !== String(botQq) || (connection !== null && (
+      fresh.instanceId !== connection.instanceId || fresh.epoch !== connection.epoch ||
+      fresh.account !== connection.account))) {
+      invalidatedConnection = true;
+      return false;
+    }
+    connection ??= fresh;
+    return true;
+  }
   let runtime = null;
   let tornDown = false;
+  let closing = null;
+  const pendingDispatches = new Set();
+
+  // Only the trusted bridge snapshot can justify replacing this generation.
+  // Never rebind the configured account or clear this assembly's invalidation.
+  async function canRenewSource() {
+    if (tornDown || !invalidatedConnection || mode === 'disabled') return false;
+    const fresh = await transport.readConnection();
+    return !tornDown && fresh != null && fresh.account === String(botQq);
+  }
 
   // C16/t31：`approvedWrites` 捕获表与 `captureApproval` 包装**一起移除**。
   //
@@ -494,14 +532,6 @@ export function createQzoneHostAssembly(options = {}) {
   // （`return verdict` 原样返回）。
 
   try {
-    // ── 2. the B2 replay collection: without it every approved operation refuses `uninitialized` ─
-    const replay = initializeReplayState(store, { now: now() });
-    if (replay === null || replay.ok !== true) {
-      throw new Error('qzone host assembly could not initialize the replay collection: '
-        + (replay && replay.reason ? replay.reason : 'unknown'));
-    }
-
-    // ── 3. the OneBot transport (throws on every channel failure) ─────────────────────────────
     transport = createOnebotViaBridge({ origin, token, ...(fetchOption === undefined ? {} : { fetch: fetchOption }) });
 
     // ── 4. the approval hook ────────────────────────────────────────────────────────────────
@@ -585,7 +615,9 @@ export function createQzoneHostAssembly(options = {}) {
         // real write with nothing honest to record it under.
         throw new Error('qzone host assembly needs a business action matching this write payload');
       }
-      const envelope = await transport(payload.action, payload.params);
+      if (invalidatedConnection || connection === null) throw new Error('QZone connection unavailable');
+      // The bridge revalidates this snapshot and binds SDK cancellation to the same socket epoch.
+      const envelope = await transport(payload.action, payload.params, connection);
       return projectQzoneWriteResult(kind, envelope);
     };
 
@@ -604,7 +636,9 @@ export function createQzoneHostAssembly(options = {}) {
       sourceEpoch: epoch,
       clock: now,
       call: transport,
-      getConnectionEpoch: () => startEpoch,
+      getConnectionEpoch: () => invalidatedConnection ? -1 : startEpoch,
+      // The local epoch cannot see a remote reconnect without another bridge snapshot.
+      verifyReadConnection: verifyConnection,
       // C16/t31：`approveOperation` 现在就是**解析后的策略本身**（审批通道 client，或
       // AUTO_APPROVE_POLICY），不再外套 captureApproval —— 那层只为 permit 记摘要，许可作废后
       // 它没有读者。去掉的是「记录」，不是「裁决」：裁决一直由这个 hook 自己做。
@@ -632,13 +666,8 @@ export function createQzoneHostAssembly(options = {}) {
   function describe() {
     return Object.freeze({
       stateFile: file,
-      // A2：库内身份绑定的结果。`initialized`/`kept` 表示可用；`conflict`/`failed` 表示库里的
-      // botQq/selfId 与装配配置不一致（**库未被改动**），此时健康探测会拒绝运行。
+      // Conflict or corruption blocks dispatch. A skipped step never wrote to the database.
       identityBinding,
-      // M1：`state.outcomes` 的初始化结果（G1 结算的硬前置）。
-      //   `initialized` 本轮补上了 {}；`kept` 本来就有且是普通对象（**一个字节都没改**）；
-      //   `corrupt` 有但类型损坏（null / 数组 / 原始值）—— **未覆盖**，库保持原样，结算会拒绝；
-      //   `failed` store.update 本身抛了（detail 里是原因）。只有 initialized/kept 是可结算状态。
       outcomesInit,
       sourceEpoch: epoch,
       connectionEpoch: startEpoch,
@@ -676,25 +705,44 @@ export function createQzoneHostAssembly(options = {}) {
     });
   }
 
-  /** Idempotent teardown: runtime ledgers, approval sockets, then the database handle. */
+  /** Retire authorization immediately; keep the store open until dispatch audit/settlement ends. */
   async function teardown() {
-    if (tornDown) return false;
+    if (closing !== null) { await closing; return false; }
     tornDown = true;
+    invalidatedConnection = true;
     try { runtime.teardown(); } catch { /* latched ledgers cannot throw */ }
-    // C14: there may be NO client (auto-approve policy), so this is guarded rather than relying on
-    // the surrounding catch to absorb a TypeError.
-    if (approvalClient !== null) {
-      try { await approvalClient.close(); } catch { /* aborting sockets cannot throw */ }
-    }
-    // C16/t31: no permit client is built any more, so there is nothing to close here. An injected
-    // `writePermit` client (tests, or a host that still owns one) is the CALLER's object and was
-    // never opened by this assembly — closing it would close something this module did not open.
-    try { store.close(); } catch { /* already closed */ }
-    return true;
+    closing = (async () => {
+      if (approvalClient !== null) {
+        try { await approvalClient.close(); } catch { /* abort pending approvals */ }
+      }
+      await Promise.allSettled([...pendingDispatches]);
+      try { store.close(); } catch { /* already closed */ }
+      return true;
+    })();
+    return closing;
   }
 
+  const guardedRuntime = Object.freeze({
+    ...runtime,
+    prepareSource: async () => stateReady && !tornDown && (mode === 'disabled' || await verifyConnection()) && !tornDown,
+    canRenewSource,
+    dispatch(action, input, context) {
+      const work = (async () => {
+        if (!stateReady) return { ok: false, error: 'invalid-state' };
+        if (tornDown) return { ok: false, error: 'disconnected' };
+        if (mode !== 'disabled' && !(await verifyConnection())) {
+          return { ok: false, error: 'disconnected' };
+        }
+        if (tornDown) return { ok: false, error: 'disconnected' };
+        return runtime.dispatch(action, input, context);
+      })();
+      // Track the entire dispatch, including its final audit, not only external I/O.
+      pendingDispatches.add(work);
+      return work.finally(() => pendingDispatches.delete(work));
+    },
+  });
   return Object.freeze({
-    runtime, store, transport, teardown, describe,
+    runtime: guardedRuntime, store, transport, teardown, describe,
     // C13: passed through untouched. This module never reads it — it has no handle, so it cannot
     // register anything; `apply()` starts the listener after the handle exists.
     sourceRegister,

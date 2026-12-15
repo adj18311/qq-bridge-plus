@@ -339,18 +339,21 @@ export function reserveAuditedOfflineInteraction(store, request, input) {
     // Evidence must have been inserted by a trusted, authorized read/event
     // handler; a model-supplied evidence list would defeat this check.
     //
-    // ⚠️ PRODUCER STATUS (updated — the older text here said "no producer was found", which is now
-    // OUT OF DATE, not merely cautious). Within the checked scope (this repository's `src/`) there
-    // IS exactly one producer: `qzone-live-friend-read.mjs`'s own-new-comment success path calls
-    // `qzone-reply-evidence-store-offline.mjs#record` after the read, the post-I/O proof/epoch
-    // recheck, the synchronous `current()` recheck, the projection filter, the lease close and the
-    // post-lease policy recheck (`scripts/test-qzone-live-friend-read-evidence.mjs` LFR-EV-1..11,
-    // and LFR-EV-10 pins it as the ONLY importer). What that producer covers is NARROW:
-    //   · only `scope.kind === 'own-new-comment'` (one host-verified comment, one authorization);
-    //   · `read_posts` (friend / admin / shared / own-history) has no comment identity at all, and
-    //     every other `read_comments` scope kind is refused before dispatch;
-    //   · the producer itself has NO production caller yet (nothing in `src/` constructs the reader
-    //     in a non-test composition), so in the current wiring no row is written at runtime.
+    // ⚠️ PRODUCER STATUS (updated 2026-11-26). The producer is `qzone-live-friend-read.mjs`, and
+    // it is still the ONLY importer of the evidence store (LFR-EV-10 pins that). What changed is
+    // WHERE it writes and WHAT it covers:
+    //   · the reader no longer records; it returns a CANDIDATE, and the runtime commits it via
+    //     `commitReplyEvidenceCandidate` AFTER its final ticket verification and success audit.
+    //     A read that fails verification or audit therefore leaves NO row behind;
+    //   · TWO scopes produce evidence now: `own-new-comment` (host-attested event, proves the
+    //     comment is NEW) and `plain-comments` with a caller-named `comment_id` (proves only that
+    //     the platform returned that comment for the queried post). A plain page read without a
+    //     `comment_id` records nothing.
+    // Consequence for THIS gate: a row can come from a trusted path in production now, and when
+    // none exists the reply is refused — FAIL CLOSED by absence. A PRESENT row is "shape and age
+    // agree", not "the platform was consulted and proven": rows are still frozen plain objects any
+    // in-process writer can mint (see the evidence store's own header), and every test that seeds
+    // one says so.
     // Consequence, stated without absolutes: a row CAN now come from a trusted path, but it need not,
     // and in the present composition it does not. When no corroborating row exists this gate refuses
     // the reply — FAIL CLOSED by absence. A PRESENT row is "shape and age agree", not "the platform

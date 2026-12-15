@@ -4,7 +4,11 @@ const READ_ACTIONS = new Set([
 ]);
 
 const LIST_FIELDS = new Set(['target_uin', 'pos', 'num']);
-const DETAIL_FIELDS = new Set(['tid', 'target_uin', 'pos', 'num']);
+// `comment_id` is accepted but NEVER forwarded: the platform's get_qzone_msg_detail has no such
+// parameter, and the read it drives is the same whole page either way. It is only a selector for
+// the READER (name one comment ⇒ return that one and record reply evidence for it), so it is
+// stripped from the outgoing params below instead of being added to the request shape.
+const DETAIL_FIELDS = new Set(['tid', 'target_uin', 'pos', 'num', 'comment_id']);
 // Application-side conservative ID validation; the OneBot schema only requires a non-empty string.
 const TID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -74,6 +78,21 @@ function requireTid(value) {
   return value;
 }
 
+
+/**
+ * `comment_id` is an OPTIONAL reader-side selector, never a platform parameter.
+ *
+ * Same shape rule as `tid` because it is the same kind of platform id, and the same "reject rather
+ * than truncate" stance: a malformed selector must fail the tool call here, not silently produce a
+ * whole-page read that the caller believes was filtered.
+ */
+function requireCommentId(value) {
+  if (typeof value !== 'string' || !TID_PATTERN.test(value)) {
+    throw new TypeError('comment_id must be 1 to 128 ASCII letters, digits, underscores, or hyphens');
+  }
+  return value;
+}
+
 /**
  * Build an offline OneBot request for the two supported, read-only Qzone actions.
  * This validates request shape only; it does not establish identity or authorization.
@@ -94,6 +113,10 @@ export function buildQzoneOnebotReadRequest(action, input) {
 
   if (action === 'get_qzone_msg_detail') {
     params.tid = requireTid(fields.tid);
+    // Validated here so a bad selector is refused at the contract layer, then DELIBERATELY DROPPED:
+    // SnowLuma's get_qzone_msg_detail takes no comment_id, and adding one to the outgoing params
+    // would be inventing a platform field. The reader applies the selector to the page it gets back.
+    if (fields.comment_id !== undefined) requireCommentId(fields.comment_id);
     // Keep parameter ordering aligned with the SnowLuma action definition.
     return {
       action,

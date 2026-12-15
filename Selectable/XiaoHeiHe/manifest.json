@@ -1,0 +1,45 @@
+{
+  "id": "xiaoheihe",
+  "displayName": "小黑盒",
+  "_comment": "静态声明；控制台端点及模块专属提示。MCP 工具由独立插件提供。",
+  "consoleEndpoints": [
+    "/api/console/xiaoheihe-column/auth/status",
+    "/api/console/xiaoheihe-column/auth/setup",
+    "/api/console/xiaoheihe-column/auth/verify",
+    "/api/console/xiaoheihe-column/auth/logout",
+    "/api/console/xiaoheihe-column/auth/forgot-reset",
+    "/api/console/xiaoheihe-column/settings",
+    "/api/console/xiaoheihe-column/settings/apply",
+    "/api/console/xiaoheihe-column/audit"
+  ],
+  "baseCapabilities": [
+    "http",
+    "state-dir",
+    "column-session",
+    "xiaoheihe-host"
+  ],
+  "staysInBase": {
+    "_comment": "以下内容**本轮不迁出**，继续留在 src/bridge.js / src/core/。",
+    "columnSessionFromRequest": "bridge.js 闭包内（grep: function columnSessionFromRequest）—— 6 个恢复端点仍直接调用它",
+    "recoveryEndpoints": [
+      "/api/identity-guard/recover",
+      "/api/identity-guard/resend-notify",
+      "/api/identity-guard/declare-corruption",
+      "/api/degrade/*（3 条恢复端点）"
+    ],
+    "cookiePath": "Cookie Path=/api/ —— 不得改成专栏路径，否则 /api/identity-guard/* 收不到凭证，恢复端点永远 403",
+    "consoleAuthCore": "src/core/console-column-auth.mjs —— 基础层模块，由宿主把**同一实例**注入，模块不复制也不自行 import",
+    "consoleSettings": "src/core/xiaoheihe-console-settings.mjs —— 同上，宿主注入"
+  },
+  "promptHeadings": [
+    "【小黑盒：平台工具与安全规则】"
+  ],
+  "promptFragments": [
+    {
+      "path": "prompt/qq-chat-v2.yml",
+      "presets": [
+        "qq-chat-v2"
+      ]
+    }
+  ]
+}

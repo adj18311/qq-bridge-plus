@@ -7,7 +7,7 @@ import { consumeStoredHistoryGrant } from './qzone-history-grant-offline.mjs';
 import { projectQzoneOnebotMsgDetail } from './qzone-onebot-comment-projection-offline.mjs';
 import { filterOfflineOwnNewComment } from './qzone-own-comment-offline.mjs';
 import { filterOfflineCommentPage } from './qzone-comment-page-offline.mjs';
-import { bindAuthorizedOwnNewQzoneComment } from './qzone-comment-binding-offline.mjs';
+import { bindAuthorizedOwnNewQzoneComment, bindAuthorizedPlainComment } from './qzone-comment-binding-offline.mjs';
 import { createQzoneReplyEvidenceStore } from './qzone-reply-evidence-store-offline.mjs';
 import { closedOwnData, snapshotExceptionReads, snapshotReadScope, snapshotExactPost } from './qzone-read-scope-offline.mjs';
 
@@ -306,6 +306,43 @@ function recentEnvelope(raw, now) {
  * any of them writes nothing. Conversely, evidence CANNOT authorise anything by itself: the reply
  * gate re-checks the row, and a missing row only ever refuses a reply.
  */
+/**
+ * Commit one evidence CANDIDATE into `state.commentEvidence`.
+ *
+ * WHY THIS LIVES HERE AND NOT IN THE RUNTIME: this module owns the candidate's shape and is the
+ * only importer of the evidence store (pinned by LFR-EV-10). The runtime calls this AFTER its final
+ * `operationAuthorizer.verify()` and its success audit, so a verification or audit failure leaves
+ * no credential behind — which is exactly what a reader-side write could not guarantee.
+ *
+ * NEVER exposed to the model: no MCP tool wraps it, and the tool result carries only
+ * `parent`/`comments` (see the runtime's result whitelist).
+ *
+ * `observedAt` is the instant carried on the candidate, NOT "now" at commit time. Precisely, it is
+ * `proof.now` — the trusted clock reading taken at the START of this read (the first authorization
+ * snapshot), not the moment the platform bytes arrived. That is the CONSERVATIVE direction: the
+ * evidence-age gate measures from an earlier instant, so the window can only be shorter, never
+ * longer. Do not "improve" it with a second clock read at the platform response: that would need a
+ * new time source and would lengthen the window for no security gain.
+ *
+ * A throw or a rejected row leaves the read a success and simply records nothing: a missing row can
+ * only ever REFUSE a later reply, never authorise one, so this stays fail-closed.
+ *
+ * @returns `{ committed: boolean }` — `false` means nothing was written, never "an error to fix".
+ */
+export function commitReplyEvidenceCandidate(store, candidate) {
+  if (!store || typeof store.read !== 'function' || typeof store.update !== 'function') return { committed: false };
+  if (!candidate || typeof candidate !== 'object') return { committed: false };
+  const projection = candidate.projection;
+  const observedAt = candidate.observedAt;
+  if (!projection || typeof projection !== 'object' || !Number.isFinite(observedAt)) return { committed: false };
+  try {
+    createQzoneReplyEvidenceStore({ store }).record(projection, { now: observedAt });
+    return { committed: true };
+  } catch {
+    return { committed: false };
+  }
+}
+
 export function createQzoneLiveFriendRead(options) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('invalid reader configuration');
   // Two mutually exclusive admission paths. Neither is an authentication
@@ -333,11 +370,11 @@ export function createQzoneLiveFriendRead(options) {
   if (!store || typeof store.read !== 'function' || typeof store.update !== 'function' ||
       typeof clock !== 'function' || typeof verifyRequestProof !== 'function' ||
       typeof verifyFriendship !== 'function' || typeof transport !== 'function') throw new TypeError('invalid reader dependencies');
-  // THE EVIDENCE PRODUCER — built over the SAME store handle this reader reads/writes, on purpose.
-  // A producer over a different handle would write rows the reply gate (`reserveAuditedOfflineInteraction`
-  // -> `matchesReplyEvidence`) never reads, i.e. evidence that looks corroborating and is not. No new
-  // constructor parameter is needed: `options.store` already IS "the real store" for this module.
-  const replyEvidence = createQzoneReplyEvidenceStore({ store });
+  // The reader NO LONGER writes evidence itself (codex ruling, 2026-11-26). It returns a CANDIDATE
+  // and `commitReplyEvidenceCandidate` below performs the write, so the row cannot become durable
+  // before the runtime's final ticket verification and success audit. The store import stays because
+  // that function is the module's only writer, over this same handle (a producer over a different
+  // handle would write rows `matchesReplyEvidence` never reads).
 
   /**
    * One audited read.
@@ -359,7 +396,7 @@ export function createQzoneLiveFriendRead(options) {
    * BACKWARD COMPATIBLE BY CONSTRUCTION: omitting the argument reproduces the previous request
    * byte for byte (`pos: 0, num: 20`), which `test-qzone-live-friend-read.mjs` pins.
    */
-  async function read(modelRequest, action = 'read_posts', postId = null, paging = undefined) {
+  async function read(modelRequest, action = 'read_posts', postId = null, paging = undefined, commentId = null) {
     let proof;
     let dispatched = false;
     let reserved = false;
@@ -497,9 +534,30 @@ export function createQzoneLiveFriendRead(options) {
         //   · FRIENDSHIP was just proven for exactly this target by the line ABOVE, because
         //     `scope` was still null when it ran. That ordering is load-bearing: deriving BEFORE
         //     the friend check would skip it.
-        // What it does NOT grant: it is deliberately not an `admin`/exception scope, the 7-day
-        // window still applies, and NO evidence row may be written from it (see the
-        // plain-comments projection branch, where `evidenceProjection` stays null).
+        // What it does NOT grant: it is deliberately not an `admin`/exception scope, and the 7-day
+        // window still applies. (It CAN produce reply evidence, but only when the caller named one
+        // `comment_id` — see the plain-comments projection branch. A page read with no selector
+        // records nothing.)
+        //
+        // ⚠️ THE SELECTOR DOES NOT ENTER THIS SCOPE, ON PURPOSE (operator decision, 2026-11-26).
+        // `scope.commentId` stays `null` even when the caller passed `comment_id`, because a scope
+        // is the DERIVED AUTHORIZATION for the read ("may I read this post's comments?"), and every
+        // field in it is built from facts this module already trusted before the call. Folding a
+        // model-supplied selector in would blur that line for no gain: the selector is a CHOICE, not
+        // a permission, and the read is authorized identically either way.
+        //
+        // The cost, stated plainly: the read's own `reservationRequest` and `audit` rows carry
+        // `commentId: null`, so the audit log alone cannot answer "was this read aimed at one
+        // particular comment?". That is recoverable from the EVIDENCE row instead, which does record
+        // the selector and is written with `at` = this read's `proof.now` — so pinning a selector to
+        // a read means matching `state.commentEvidence[].at` against the read's audit `time`.
+        // Measured on 2026-11-26: evidence `at` 1795702681251 and the read's audit `time`
+        // 1795702681251 are identical to the millisecond.
+        //
+        // Do NOT "fix" this by widening the scope or by adding a selector column to the audit record:
+        // the first weakens an authorization boundary, and the second makes every already-exported
+        // JSONL row shape-mismatched against its source (71 rows on disk as of 2026-11-26) and
+        // re-exported. If a query really needs it, join through the evidence row.
         if (action === 'read_comments' && scope === null) {
           if (typeof postId !== 'string' || !ID.test(postId)) return { allowed: false, reason: 'invalid-input' };
           scope = Object.freeze({
@@ -637,23 +695,67 @@ export function createQzoneLiveFriendRead(options) {
         let posts;
         try {
           if (action === 'read_comments' && scope.kind === 'plain-comments') {
-            // READING A PAGE OF COMMENTS — and NOTHING ELSE.
+            // READING A PAGE OF COMMENTS. Two shapes, selected by whether the caller named ONE
+            // comment:
             //
-            // ⚠️ NO EVIDENCE IS WRITTEN HERE, DELIBERATELY. `evidenceProjection` stays null and
-            // `bindAuthorizedOwnNewQzoneComment` is never called, so `state.commentEvidence` gains
-            // no row. That is not an omission to be fixed later: the evidence row exists to let a
-            // LATER REPLY cite a comment the operator genuinely just received, and its whole
-            // trustworthiness rests on `scope.event` — a host-attested "this comment is new, for
-            // this account, on this post" fact. A page read has no such event, so any row minted
-            // here would be an UNATTESTED comment identity dressed as an attested one. Reusing the
-            // reply path's binding without its event is precisely the kind of quiet widening this
-            // module refuses everywhere else.
+            //   · `commentId === null` — a plain page read. NOTHING is recorded: `evidenceProjection`
+            //     stays null, so `state.commentEvidence` gains no row. That was the original
+            //     behaviour and it is unchanged.
+            //   · `commentId` given — a SINGLE-COMMENT read that ALSO records reply evidence for
+            //     that comment. Added on the operator's ruling (2026-11-26), and the reason is worth
+            //     stating because the block below used to forbid it outright.
+            //
+            // WHY EVIDENCE IS NOW ALLOWED HERE. The old rule was: an evidence row's whole
+            // trustworthiness rests on `scope.event` ("this comment is NEW, for this account, on
+            // this post"), a page read has no such event, so a row minted here would be an
+            // unattested identity dressed as an attested one. That reasoning still holds for what it
+            // says — and the OPERATOR's threat model is narrower than the one it was defending: the
+            // thing to stop is the MODEL inventing a comment, not in-process code forging a
+            // projection (which the evidence store's own header says it cannot prevent either way).
+            //
+            // Against that threat model the evidence here is positive and comes from the platform:
+            //   · `target` is built from the SNAPSHOTTED scope (author + postId), never from the
+            //     page and never from the model — a model cannot choose whose wall it names;
+            //   · `comment_id` is the model's only input, and `bindAuthorizedPlainComment` refuses
+            //     unless that exact id appears EXACTLY ONCE in the response the platform just sent;
+            //   · the author QQ and display name come from those same platform bytes.
+            // So a model can only cite a comment the platform returned for the post it was allowed
+            // to read. What it does NOT prove: that the comment is new. That is the deliberate
+            // difference from the own-new-comment path, and it is why this binding is a separate
+            // function rather than a relaxation of the other one.
             const page = projectQzoneOnebotMsgDetail(String(proof.targetQq), scope.postId, raw, proof.now);
             const filtered = filterOfflineCommentPage(page,
               Object.freeze({ author: scope.author, postId: scope.postId }), proof.now);
             // `null` means the page is about some OTHER post/author: a refusal, not an empty page.
             if (filtered === null) throw new TypeError('invalid comment page');
-            return { allowed: true, outcome: 'success', parent: filtered.parent, comments: filtered.comments };
+            if (commentId === null) {
+              settle('success', { ...audit, result: 'success' });
+              return { allowed: true, outcome: 'success', parent: filtered.parent, comments: filtered.comments };
+            }
+            // ⚠️ THE SELECTOR IS `commentId` (the argument), NOT `scope.commentId`. The derived scope
+            // deliberately keeps `commentId: null` — it authorizes the READ, and a model-chosen
+            // selector is a choice rather than a permission (see the note at the derivation site).
+            // The consequence for auditing: this read's own reservation/audit rows show
+            // `commentId: null`. To pin "which comment was this read aimed at", match
+            // `state.commentEvidence[].at` against the read's audit `time` — the evidence row below
+            // records the selector and is stamped with THIS read's `proof.now`.
+            const selected = filtered.comments.filter((comment) => comment.id === commentId);
+            // FAIL CLOSED, AND ONLY FOR THE EVIDENCE. A named comment that the platform did not
+            // return (or the seven-day window filtered out) yields no row, but the READ still
+            // succeeds and returns what it did find — a missing row can only ever REFUSE a later
+            // reply, never authorise one.
+            if (selected.length === 1) {
+              // Built HERE, from the raw bytes, exactly like the own-new-comment branch: a host
+              // callback (`finishScope`, the post-lease recheck) between this point and the write
+              // could otherwise mutate the payload the row describes.
+              try {
+                evidenceProjection = bindAuthorizedPlainComment(
+                  Object.freeze({ author: scope.author, id: scope.postId }), raw, commentId,
+                );
+              } catch { /* projection failed ⇒ write no evidence; the read still succeeds */ }
+            }
+            settle('success', { ...audit, result: 'success' });
+            return { allowed: true, outcome: 'success', parent: filtered.parent, comments: selected };
           }
           if (action === 'read_comments') {
             const page = projectQzoneOnebotMsgDetail(scope.author, scope.postId, raw, proof.now);
@@ -688,6 +790,7 @@ export function createQzoneLiveFriendRead(options) {
                 scope.event, raw, scope.commentId,
               );
             } catch { /* projection failed ⇒ write no evidence (fail closed); the read still succeeds */ }
+            settle('success', { ...audit, result: 'success' });
             return { allowed: true, outcome: 'success', parent: { author: scope.author, postId: scope.postId }, comments: [comment] };
           }
           const projected = semanticFetch ? [snapshotExactPost(raw, scope, proof.now)]
@@ -798,47 +901,68 @@ export function createQzoneLiveFriendRead(options) {
           authorizeTool(store.read(), action).allowed === true)) result = unknown();
         const outcome = result?.outcome === 'success' ? 'success' : 'unknown';
         settleAuditedOfflineRead(store, proof.id, outcome, { ...audit, result: outcome }, proof.now);
-        // ────────────────────────────────────────────────────────────────────────────────
-        // THE ONE AND ONLY EVIDENCE WRITE IN `src/`
-        // ────────────────────────────────────────────────────────────────────────────────
-        // Reached only when ALL of the following already succeeded, in this order:
-        //   1. the platform read itself                     (`raw` in hand, else `unknown()` above)
-        //   2. post-I/O proof / account / friend / epoch     (`sameProof` + `boundFriendReceipt`)
-        //   3. the synchronous `current()` source recheck    (revoked lease ⇒ `unknown()`)
-        //   4. the projection + own-new-comment filter       (`filterOfflineOwnNewComment` non-null;
-        //      null throws, so `evidenceProjection` stays null)
-        //   5. `finishScope`                                 (a failed close rewrites `result`)
-        //   6. the post-lease policy recheck                 (`authorizeTool` above; a refusal here
-        //      sets `result = unknown()` BEFORE this line)
-        //   7. the settled audit outcome being `success`     (`outcome` recomputed from `result`)
-        // A failure at ANY of them leaves `evidenceProjection` null or `outcome !== 'success'`, and then
-        // nothing is written. `reserved` is true on every `read_comments` request that got this far
-        // (its reservation is unconditional before dispatch), so this block is not skipped for it.
-        //
-        // ⚠️ THIS LINE READS NOTHING. `evidenceProjection` was built and frozen back at the read site;
-        // it is a derived value, never `raw`. Do NOT reintroduce a `bindAuthorizedOwnNewQzoneComment`
-        // call here and do NOT stash `raw` on a side channel: doing so restores the very defect this
-        // shape removes (a host callback mutating the payload between the read and the write).
-        // A throw from `record()` writes NOTHING (its validation precedes the store transaction) and
-        // cannot authorise anything; it is swallowed instead of downgrading a legitimate read to
-        // `unknown`, because a missing row can only ever REFUSE a later reply (fail closed).
-        if (outcome === 'success' && evidenceProjection !== null) {
-          try {
-            replyEvidence.record(evidenceProjection, { now: proof.now });
-          } catch { /* unrecorded evidence can only refuse a reply, never authorise one */ }
-        }
+        // The evidence write used to live here. It moved OUT of this block on 2026-11-26:
+        // this block only runs when a HOST injected `exceptionReads`, and no host does —
+        // which is exactly why the own-new-comment evidence path never fired in production.
+        // The write is now a sibling block after this one (search for "THE ONE AND ONLY
+        // EVIDENCE WRITE"); it keeps the same gate (`result.outcome === 'success'`).
+        // Moving it back inside would silently re-disable evidence for every caller that
+        // does not inject a host, which is every production caller.
       } catch {
         // One settlement attempt only. Keep the committed intent and consumed
         // grant if persistence fails; never return fetched data or retry I/O.
         result = dispatched ? unknown() : { allowed: false, reason: 'unverified', reserved: true, dispatched: false };
       }
     }
+    // ────────────────────────────────────────────────────────────────────────────────
+    // THE ONE AND ONLY EVIDENCE WRITE IN `src/`
+    // ────────────────────────────────────────────────────────────────────────────────
+    //
+    // WHY THIS IS A SEPARATE BLOCK, OUTSIDE THE `exceptionReads && reserved` ONE ABOVE:
+    // the settlement work above only runs when a HOST injected `exceptionReads`, and NO host does
+    // — which is exactly why the own-new-comment evidence path was dead in production. The
+    // plain-comments path added on 2026-11-26 needs no host at all (its scope is derived in this
+    // module), so its evidence write must not inherit that guard. Placing it here means BOTH
+    // paths share one write site while each keeps its own gate.
+    //
+    // Reached only when ALL of the following already succeeded:
+    //   1. the platform read itself                     (`raw` in hand, else `unknown()` above)
+    //   2. post-I/O proof / account / friend / epoch     (`sameProof` + `boundFriendReceipt`)
+    //   3. the synchronous `current()` source recheck    (revoked lease ⇒ `unknown()`)
+    //   4. the projection + the scope's own comment filter (null throws ⇒ `evidenceProjection` null)
+    //   5. `finishScope`, when a host supplied one       (a failed close rewrites `result`)
+    //   6. the post-lease policy recheck, when hosted     (`authorizeTool`; a refusal ⇒ `unknown()`)
+    //   7. `result.outcome === 'success'`                (checked right here)
+    // A failure at ANY of them leaves `evidenceProjection` null or the outcome non-success, and then
+    // nothing is written.
+    //
+    // ⚠️ THIS LINE READS NOTHING. `evidenceProjection` was built and frozen back at the read site;
+    // it is a derived value, never `raw`. Do NOT reintroduce a binding call here and do NOT stash
+    // `raw` on a side channel: doing so restores the very defect this shape removes (a host
+    // callback mutating the payload between the read and the write).
+    //
+    // ⚠️ AND IT WRITES NOTHING EITHER (2026-11-26, codex ruling). This module used to call
+    // `replyEvidence.record()` right here. That put the row in the store BEFORE the runtime's
+    // final `operationAuthorizer.verify()` and BEFORE its success audit — measured: a caller
+    // could see `unknown` / `audit-failed` while the credential was already durable. The evidence
+    // now travels out as a CANDIDATE and only the runtime commits it, after both checks pass.
+    //
+    // The candidate, not the row: it carries the FROZEN projection plus `observedAt`. That value is
+    // `proof.now` — the trusted clock at the START of this read, not the instant the platform bytes
+    // arrived. It must NOT be re-stamped at commit time: re-stamping with a later clock reading
+    // would silently extend the evidence-age window. Being earlier is the conservative direction.
+    if (result?.outcome === 'success' && evidenceProjection !== null) {
+      return { ...result, evidenceCandidate: Object.freeze({
+        projection: evidenceProjection,
+        observedAt: proof.now,
+      }) };
+    }
     return result;
   }
   return Object.freeze({
     // `paging` is optional on every entry point so no existing caller changes shape.
     read: (binding, paging) => read(binding, 'read_posts', null, paging),
-    readComments: (binding, postId, paging) => read(binding, 'read_comments', postId, paging),
+    readComments: (binding, postId, paging, commentId) => read(binding, 'read_comments', postId, paging, commentId),
   });
 }
 

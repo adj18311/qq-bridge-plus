@@ -21,14 +21,11 @@
 // NOT invent an origin, and does NOT call the ledger itself — so "was this registered" stays a fact
 // about a call that really happened, not something this module can manufacture.
 //
-// WHY A SECOND IMPLEMENTATION OF THE SAME CONTRACT
-// -----------------------------------------------
-// `src/qzone-source-register-ipc.mjs` already contains a server with this exact contract. That file
-// belongs to the bridge-side task and was declared off-limits for this one, so its service shape is
-// reproduced here instead of imported or edited. Only the PROTOCOL CONSTANTS and the configuration
-// reader are imported from it, so path/limits/origin-vocabulary cannot drift between the two ends;
-// the request handling is this file's own. Consolidating the two into one shared implementation is a
-// follow-up for whoever owns that module.
+// SHARED CONTRACT, ENDPOINT-LOCAL IMPLEMENTATIONS
+// ------------------------------------------------
+// `shared/qzone-source-register-protocol.mjs` owns the common constants and configuration reader so
+// the endpoints cannot drift on path, limits, origin vocabulary, or accepted configuration. Frame
+// decoding and HTTP handling remain endpoint-local to preserve each adapter's established behavior.
 //
 // SECURITY SHAPE (copied deliberately from the approval IPC, not invented here)
 // ---------------------------------------------------------------------------
@@ -49,7 +46,7 @@ import {
   QZONE_SOURCE_REGISTER_MAX_FRAME_BYTES,
   QZONE_SOURCE_REGISTER_PATH,
   readQzoneSourceRegisterConfig,
-} from '../../src/qzone-source-register-ipc.mjs';
+} from '../../shared/qzone-source-register-protocol.mjs';
 
 const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1']);
 const TOKEN = /^[\x21-\x7E]{16,512}$/;

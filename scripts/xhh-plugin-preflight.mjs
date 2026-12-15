@@ -3,7 +3,7 @@
 //   node scripts/xhh-plugin-preflight.mjs --write-manifest plugins/xhh-quota-guard
 //   node scripts/xhh-plugin-preflight.mjs --check plugins/xhh-quota-guard
 //   node scripts/xhh-plugin-preflight.mjs --check plugins/xhh-quota-guard \
-//     --safe-fetch-src src/safe-fetch.js --target C:/Users/<you>/.dsh/plugins/xhh-quota-guard --json
+//     --safe-fetch-src shared/safe-fetch.mjs --target C:/Users/<you>/.dsh/plugins/xhh-quota-guard --json
 import fs from 'node:fs';
 import path from 'node:path';
 import {

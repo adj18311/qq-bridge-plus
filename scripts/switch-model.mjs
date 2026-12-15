@@ -9,8 +9,8 @@
  *    modelAppliedSessions：每个 DSH 会话在本进程内只 selectModel 一次）。
  * 2. 让会话跟随配置的唯一可靠手段 = **退役重建**：
  *    从 state/sessions.json 删掉该 key 的映射 → 重启桥接 → 下一条消息建新会话并按 config 应用模型。
- * 3. 桥接进程 PID 写在 state/bridge.lock；只杀这一个进程，守护（start.bat 的循环）会自己拉起来。
- *    本脚本**不**调用 restart.bat，也**不**重启 DSH。
+ * 3. 桥接进程 PID 写在 state/bridge.lock；由本副本重启端点自退出，守护（start.bat 的循环）会自己拉起来。
+ *    本脚本调用同目录 restart-bridge.mjs，不重启 DSH。
  *
  * 用法
  * ---------------------------------------------------------------------------
@@ -115,10 +115,16 @@ function readJsonFile(file) {
 }
 
 /** 原子写 JSON：先写 .tmp 再 rename，保持仓库既有的 2 空格 + 末尾换行格式。 */
+function writeRawAtomic(file, raw) {
+  const tmp = file + '.tmp-switch-' + crypto.randomUUID();
+  fs.writeFileSync(tmp, raw, {flag:'wx',mode:0o600});
+  try { fs.renameSync(tmp,file); }
+  catch (error) { try { fs.unlinkSync(tmp); } catch {} throw error; }
+  return digest(raw);
+}
+function digest(raw) { return crypto.createHash('sha256').update(raw).digest('hex'); }
 function writeJsonAtomic(file, value) {
-  const tmp = `${file}.tmp-switch`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', 'utf8');
-  fs.renameSync(tmp, file);
+  return writeRawAtomic(file, JSON.stringify(value,null,2)+'\n');
 }
 
 function sha12(file) {
@@ -162,37 +168,11 @@ function pidAlive(pid) {
   }
 }
 
-/** 取进程命令行；用于杀进程前的身份校验（PID 会被 Windows 回收，不能盲杀）。 */
-function commandLineOf(pid) {
-  try {
-    const out = execFileSync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { $p.CommandLine }`],
-      { encoding: 'utf8', timeout: 15_000, windowsHide: true },
-    );
-    return out.trim();
-  } catch {
-    return '';
-  }
-}
-
-function looksLikeBridge(cmdline) {
-  const line = String(cmdline || '');
-  return line.includes('bridge.js') && !line.includes('mcp-');
-}
-
-function killPid(pid) {
-  try {
-    execFileSync('taskkill', ['/PID', String(pid), '/F'], { stdio: 'ignore', timeout: 15_000, windowsHide: true });
-    return true;
-  } catch {
-    try {
-      process.kill(pid);
-      return true;
-    } catch {
-      return false;
-    }
-  }
+/** Use the already verified, per-checkout restart helper. */
+function checkedRestart(args = []) {
+  execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'restart-bridge.mjs'), ...args], {
+    timeout: 15000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+  });
 }
 
 // ── 参数 ─────────────────────────────────────────────────────────────────────
@@ -365,7 +345,7 @@ async function main() {
   if (already && !args.force) {
     human(`已经是该档位（${target.provider} / ${target.model}，reasoningEffort=${fmtEffort(currentEffort)}），跳过：不备份、不改配置、不杀进程。`);
     human('如需强制重建会话（保留同一档位），请加 --force。');
-    if (args.dryRun) human('[dry-run] 真实运行时这里同样会跳过（除非加 --force）。');
+    if (args.dryRun) human('[dry-run] 真实运行时这里同样会跳过（除非停止桥接后加 --force）。');
     result.action = 'skip-already';
     result.after = {
       provider: currentProvider,
@@ -394,7 +374,6 @@ async function main() {
   result.retiredKeys = targetKeys;
 
   const oldPid = readLockPid();
-  const oldCmd = oldPid ? commandLineOf(oldPid) : '';
 
   human('');
   human(`会改的配置行：`);
@@ -417,7 +396,7 @@ async function main() {
   human(`  ${sessionsBackup}`);
   {
     const pid0 = readLockPid();
-    human(`会杀掉的进程：state/bridge.lock = ${pid0 ?? '(无锁文件)'}`
+    human(`桥接实例：state/bridge.lock = ${pid0 ?? '(无锁文件)'}`
       + `（重启桥接以重读 config.json；${args.force ? '--force 还会先退役映射' : '会话映射保留，上下文不丢'}）`);
   }
   human('不会碰：记忆桶 state/social-v2.json、slang、stickers、patrol-log、src/**、public/**、dsh/**、plugins/**。');
@@ -444,13 +423,26 @@ async function main() {
     return result;
   }
 
+  // Stop-first is intentional for --force. The running host persists its own
+  // session map when it exits, so rewriting it while a live host can save would
+  // silently undo the forced retirement.
+  if (args.force) {
+    if (fs.existsSync(LOCK_FILE)) throw new Error('--force requires a stopped bridge and guard, with no bridge.lock; no files were changed.');
+  } else {
+    if (!oldPid) throw new Error('Start this copy with its start.bat before switching models.');
+    checkedRestart(['--check']);
+  }
+  if (sha12(CONFIG_FILE) !== result.before.configSha12 || sha12(SESSIONS_FILE) !== result.before.sessionsSha12) {
+    throw new Error('Configuration or session map changed during preflight; retry without overwriting it.');
+  }
+
   // ── ① 备份 ────────────────────────────────────────────────────────────────
   let configWritten = false;
   let sessionsWritten = false;
-  let killed = false;
+  let restartRequested = false;
   try {
-    fs.copyFileSync(CONFIG_FILE, configBackup);
-    if (fs.existsSync(SESSIONS_FILE)) fs.copyFileSync(SESSIONS_FILE, sessionsBackup);
+    fs.copyFileSync(CONFIG_FILE, configBackup, fs.constants.COPYFILE_EXCL);
+    if (fs.existsSync(SESSIONS_FILE)) fs.copyFileSync(SESSIONS_FILE, sessionsBackup, fs.constants.COPYFILE_EXCL);
     human('');
     human(`① 已备份：${path.basename(configBackup)} / ${path.basename(sessionsBackup)}`);
 
@@ -461,8 +453,7 @@ async function main() {
       if (targetEffort === undefined) delete cfg.dsh.reasoningEffort;
       else cfg.dsh.reasoningEffort = targetEffort;
     }
-    writeJsonAtomic(CONFIG_FILE, cfg);
-    configWritten = true;
+    configWritten = writeJsonAtomic(CONFIG_FILE, cfg);
     const check = readJsonFile(CONFIG_FILE).value.dsh;
     if (check.provider !== target.provider || check.model !== target.model) {
       throw new Error('config.json 写入后回读不一致');
@@ -488,6 +479,7 @@ async function main() {
     // --force 仅作为兜底：某个会话的 selectModel 持续失败时用它退役重建。
     let removed = 0;
     if (args.force) {
+      if (fs.existsSync(LOCK_FILE)) throw new Error('Bridge started during force operation; refusing to modify sessions.');
       for (const k of targetKeys) {
         if (Object.prototype.hasOwnProperty.call(sessions, k)) {
           delete sessions[k];
@@ -495,8 +487,7 @@ async function main() {
         }
         if (Object.prototype.hasOwnProperty.call(sessionsDoc.value.sessionPolicies, k)) delete sessionsDoc.value.sessionPolicies[k];
       }
-      writeJsonAtomic(SESSIONS_FILE, sessionsDoc.value);
-      sessionsWritten = true;
+      sessionsWritten = writeJsonAtomic(SESSIONS_FILE, sessionsDoc.value);
       human(`③ --force：已删 ${removed} 个会话映射，这些会话下次发言时重建（上下文会清空）。`);
     } else {
       human(`③ 保留全部会话映射：切模型将就地生效，session id 与上下文都不变。`);
@@ -509,26 +500,28 @@ async function main() {
     // 它**不碰 provider/model** ⇒ 只改 config.json + 递增 epoch 的话，桥接仍会拿内存里的旧档位去
     // selectModel（2026-10-12 实测：config 已是 minimax，日志里却仍写 deepseek）。
     // 重启只清内存态，state/sessions.json 的映射不动 ⇒ 会话不重建、上下文不丢。
-    const pid = readLockPid();
-    if (!pid) {
-      human('④ state/bridge.lock 里没有 PID（桥接可能正在重启）：跳过杀进程，直接等新进程就绪。');
-    } else {
-      const cmd = commandLineOf(pid);
-      if (!looksLikeBridge(cmd)) {
-        throw new Error(`state/bridge.lock 里的 PID ${pid} 看起来不是桥接进程（命令行：${cmd || '(取不到)'}）：拒绝盲杀。`);
-      }
-      if (!killPid(pid)) throw new Error(`杀进程 ${pid} 失败`);
-      killed = true;
-      result.killedPid = pid;
-      human(`④ 已杀桥接 PID ${pid}，等待守护拉起（它会重新读 config.json）…（最多 ${RESTART_TIMEOUT_MS / 1000}s）`);
+    if (args.force) {
+      human('④ 已在桥接停止时更新；请用本副本 start.bat 启动。不会访问外部服务。');
+      result.after = {
+        provider: target.provider, model: target.model, reasoningEffort: targetEffort ?? null,
+        configSha12: sha12(CONFIG_FILE), sessionsSha12: sha12(SESSIONS_FILE),
+      };
+      result.ok = true;
+      result.action = 'rebuild-prepared';
+      result.notified = { skipped: true, reason: 'bridge-stopped' };
+      return result;
     }
+    if (readLockPid() !== oldPid) throw new Error('Bridge instance changed during model update; restart not requested.');
+    // Once a request might have reached the bridge, a timeout does not prove
+    // non-delivery. Keep the backups and never silently roll live config back.
+    restartRequested = true;
+    checkedRestart();
     const t0 = Date.now();
-    const restarted = await waitForRestart(pid, (msg) => human(msg));
+    const restarted = await waitForRestart(oldPid, human);
     result.newPid = restarted.pid;
     result.restartMs = Date.now() - t0;
-    human(`   新桥接 PID ${restarted.pid}（用了 ${(result.restartMs / 1000).toFixed(1)}s，控制台 ${restarted.consoleOk ? '就绪' : '暂未就绪'}）`);
-    human('   各会话会在下一次活动时就地换到新档位，session id 与上下文保持不变。');
-
+    if (!restarted.consoleOk) throw new Error('Bridge process changed but console readiness was not confirmed.');
+    human('④ 本副本守护已拉起桥接并确认控制台就绪。');
 
     // ── ⑤ 自检 ───────────────────────────────────────────────────────────────
     result.selfCheck = selfCheck(targetKeys, target);
@@ -546,18 +539,27 @@ async function main() {
   } catch (error) {
     result.error = error?.message ?? String(error);
     human(`\n✗ 失败：${result.error}`);
-    if (!killed) {
+    if (!restartRequested) {
       // 还没杀进程：把两个文件还原回备份，避免留下半截状态。
       const restored = [];
       try {
-        if (configWritten && fs.existsSync(configBackup)) { fs.copyFileSync(configBackup, CONFIG_FILE); restored.push('config.json'); }
-        if (sessionsWritten && fs.existsSync(sessionsBackup)) { fs.copyFileSync(sessionsBackup, SESSIONS_FILE); restored.push('sessions.json'); }
+        for (const [expected, backup, file] of [[configWritten,configBackup,CONFIG_FILE],[sessionsWritten,sessionsBackup,SESSIONS_FILE]]) {
+          if (!expected) continue;
+          if (!fs.existsSync(file) || digest(fs.readFileSync(file))!==expected) {
+            human('  文件已被其他进程修改，保留现状和备份：'+path.basename(file));
+            continue;
+          }
+          if (fs.existsSync(backup)) {
+            writeRawAtomic(file,fs.readFileSync(backup));
+            restored.push(path.basename(file));
+          }
+        }
       } catch (e) {
         human(`  （自动还原时又出错：${e?.message ?? e}）`);
       }
       if (restored.length) human(`  已自动还原：${restored.join(' / ')}`);
     } else {
-      human('  注意：桥接已经被杀掉，新进程会按**新**配置起来；要退回去请按下面的命令还原文件，再杀一次桥接 PID 让它按旧配置重建。');
+      human('  注意：重启请求可能已到达。保留备份，请检查本副本的控制台再决定是否回退。');
     }
     human('回滚命令（把两个文件还原成切换前的样子）：');
     for (const line of result.rollback) human(`  ${line}`);
@@ -591,7 +593,7 @@ async function main() {
       ? `同时把 dsh.reasoningEffort 改成了 ${result.effortChange.to === null ? '「删掉」（模型用自己的默认）' : `"${result.effortChange.to}"`}。`
       : '';
     const text = `模型档位已切到 ${target.label}（${target.provider} / ${target.model}）。${effortNote}`
-      + `这次退役重建了 ${targetKeys.length} 个会话，它们下一条消息会按新档位建新会话，上下文从零开始；记忆桶没动。`
+      + `保留会话映射，下次活动由桥接应用新模型；记忆桶没动。`
       + `要切回去就双击『${target.otherBat}』。`
       + (sc && sc.staleKeys.length ? `（自检：${sc.staleKeys.length} 个会话账本上还是旧档位，属正常，等它们的下一条消息。）` : '');
     try {
@@ -653,16 +655,25 @@ async function waitForRestart(oldPid, human) {
 
 async function consoleReady() {
   try {
-    const cfg = readJsonFile(CONFIG_FILE).value;
-    const port = Number(cfg.consolePort) || 3100;
-    const res = await fetch(`http://127.0.0.1:${port}/api/status`, {
-      headers: { 'x-console-token': String(cfg.consoleToken ?? '') },
-      signal: AbortSignal.timeout(5000),
+    checkedRestart(['--check']); // ownership only; no second restart request
+    const {port, token} = consoleAccess();
+    const res = await fetch('http://127.0.0.1:' + port + '/api/status', {
+      headers: {'x-console-token':token},signal:AbortSignal.timeout(5000),redirect:'error'
     });
     return res.ok;
   } catch {
     return false;
   }
+}
+function consoleAccess(){
+  const cfg=readJsonFile(CONFIG_FILE).value;
+  const port=Number(cfg.consolePort??3100);
+  if(!Number.isInteger(port)||port<1||port>65535) throw new Error('Invalid console port.');
+  const valid=t=>/^[A-Za-z0-9_-]{16,128}$/.test(t);
+  let token=String(cfg.consoleToken??'').trim();
+  if(!valid(token)) token=fs.readFileSync(path.join(STATE_DIR,'console-token'),'utf8').trim();
+  if(!valid(token)) throw new Error('No valid console token.');
+  return { port, token, owner:Number(cfg.ownerQQ) };
 }
 
 /**
@@ -776,17 +787,15 @@ function printSelfCheck(human, sc) {
  * 而本脚本是独立运维脚本，不该持有会话令牌。见 README 的「通知通道」一节。
  */
 async function notifyOwner(text) {
-  const cfg = readJsonFile(CONFIG_FILE).value;
-  const port = Number(cfg.consolePort) || 3100;
-  const owner = Number(cfg.ownerQQ);
-  const token = String(cfg.consoleToken ?? '');
+  checkedRestart(['--check']);
+  const {port,token,owner}=consoleAccess();
   if (!Number.isFinite(owner) || owner <= 0) throw new Error('config.json 里没有可用的 ownerQQ');
   if (!token) throw new Error('config.json 里没有 consoleToken，无法走控制台发送');
   const res = await fetch(`http://127.0.0.1:${port}/api/test-send`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-console-token': token },
     body: JSON.stringify({ kind: 'private', id: owner, message: text }),
-    signal: AbortSignal.timeout(20_000),
+    signal: AbortSignal.timeout(20_000), redirect: 'error',
   });
   const body = await res.text();
   let parsed = null;

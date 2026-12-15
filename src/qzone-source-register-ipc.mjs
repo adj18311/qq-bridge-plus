@@ -26,13 +26,25 @@
 
 import http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
+import {
+  QZONE_SOURCE_ORIGINS,
+  QZONE_SOURCE_REGISTER_KEYS,
+  QZONE_SOURCE_REGISTER_MAX_FRAME_BYTES,
+  QZONE_SOURCE_REGISTER_MAX_RESPONSE_BYTES,
+  QZONE_SOURCE_REGISTER_PATH,
+  readQzoneSourceRegisterConfig,
+} from '../shared/qzone-source-register-protocol.mjs';
+
+export {
+  QZONE_SOURCE_ORIGINS,
+  QZONE_SOURCE_REGISTER_KEYS,
+  QZONE_SOURCE_REGISTER_MAX_FRAME_BYTES,
+  QZONE_SOURCE_REGISTER_MAX_RESPONSE_BYTES,
+  QZONE_SOURCE_REGISTER_PATH,
+  readQzoneSourceRegisterConfig,
+};
 
 // ── 协议常量 ────────────────────────────────────────────────────────────────────────────────
-export const QZONE_SOURCE_REGISTER_PATH = '/source/register';
-/** 三个短字段；16 KiB 已是宽松上界，同时给恶意本地对端一个硬顶。 */
-export const QZONE_SOURCE_REGISTER_MAX_FRAME_BYTES = 16 * 1024;
-export const QZONE_SOURCE_REGISTER_MAX_RESPONSE_BYTES = 8 * 1024;
-
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_TIMEOUT_MS = 60_000;
 /** 溢出后最多再读这么多就断链，免得对端无限流式写入拖住事件循环。 */
@@ -42,8 +54,6 @@ const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1']);
 const TOKEN = /^[\x21-\x7E]{16,512}$/;
 
 /** origin 闭集，与 qzone-origin-ledger-offline.mjs:83 的判定逐字一致。 */
-export const QZONE_SOURCE_ORIGINS = Object.freeze(['qq-inbound', 'schedule']);
-
 /** requestId / sessionId 的长度与字符约束（与账本 SESSION_ID / requestId 上限一致）。 */
 const ID_TEXT = /^[^\u0000-\u001F\u007F]{1,128}$/;
 
@@ -115,35 +125,6 @@ function readRegisterFrame(value) {
   if (isValidText(frame.requestId) === false) return null;
   if (typeof frame.origin !== 'string') return null;
   return frame;
-}
-
-// ── 配置解读 ────────────────────────────────────────────────────────────────────────────────
-/** 允许出现在 `qzone.sourceRegister` 里的键；多一个都算配置错误。 */
-export const QZONE_SOURCE_REGISTER_KEYS = Object.freeze(['token', 'port']);
-
-/**
- * 解读 `cfg.qzone.sourceRegister`。
- *
- * @param {unknown} qzone 整个 `cfg.qzone`。
- * @returns {{enabled:false, reason:string} | {enabled:true, token:string, port:number}}
- *   `enabled:false` 不是错误：调用方 log 原因后照常继续（fail-soft）。
- */
-export function readQzoneSourceRegisterConfig(qzone) {
-  const section = isPlainRecord(qzone) ? ownData(qzone, 'sourceRegister') ?? null : null;
-  if (section === undefined || section === null) return { enabled: false, reason: 'not-configured' };
-  if (!isPlainRecord(section)) return { enabled: false, reason: 'invalid-section' };
-  for (const key of Reflect.ownKeys(section)) {
-    if (typeof key !== 'string' || QZONE_SOURCE_REGISTER_KEYS.includes(key) === false) {
-      return { enabled: false, reason: 'unknown-field' };
-    }
-  }
-  const token = ownData(section, 'token');
-  if (typeof token !== 'string' || token === '') return { enabled: false, reason: 'token-missing' };
-  if (/^[A-Za-z0-9_-]{32,256}$/.test(token) === false) return { enabled: false, reason: 'token-invalid' };
-  const rawPort = ownData(section, 'port');
-  const port = rawPort === undefined ? 0 : rawPort;
-  if (!Number.isSafeInteger(port) || port < 0 || port > 65535) return { enabled: false, reason: 'port-invalid' };
-  return { enabled: true, token, port };
 }
 
 // ── 服务端（插件侧起；本轮不由 bridge 起，契约仍在这里定死）────────────────────────────────

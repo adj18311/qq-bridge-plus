@@ -1,0 +1,16 @@
+{
+  "id": "diary",
+  "displayName": "鱼缸日记",
+  "_comment": "静态声明文件：基础层在**未接入**时也能读到它，从而知道这个模块会贡献哪些预设提示片段。只读 JSON，不 import 模块代码。",
+  "promptHeadings": [
+    "【日记：Fish Diary（两本，随手记）】"
+  ],
+  "promptFragments": [
+    {
+      "path": "prompt/diary-block.yml",
+      "presets": [
+        "qq-chat-v2"
+      ]
+    }
+  ]
+}

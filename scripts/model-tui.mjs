@@ -6,7 +6,7 @@
  *   ① 顶部常驻额度行：按**当前会话实际使用的 provider** 给额度状态（无查询能力 / 凭证不可用 /
  *      查询失败 / 真实数值分开说，见 A④），按 r 重新拉取；
  *   ② 第二行常驻目录行：本次模型菜单来自 `GET /api/dsh/models`（A① 只读接口）的 DSH 目录；
- *      目录读不到时明确显示「已降级 + 原因」，菜单退回**只含 DeepSeek 家族**的兜底（A⑤）；
+ *      目录读不到时明确显示「已降级 + 原因」，菜单退回只读的 DeepSeek 参考清单（A⑤）；
  *   ③ 列出 config.json 里 allow.private / allow.groups 的**全部**会话（私人/群），
  *      每行显示「将要生效的模型 / 思考强度 (实际: 最近一次使用的模型)」；
  *   ④ 方向键上下选，Enter 打开模型列表（= 目录内容；单会话条目多一项「跟随全局」）；
@@ -40,6 +40,7 @@
  *
  * 用法 / 退出码 / 详细说明见 --help 与 scripts/README-model-tui.md。
  */
+import { resolveEffortForModel } from '../src/core/model-policy.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -93,15 +94,9 @@ const KNOWN_PROVIDER_NAMES = Object.freeze({
   'local-codex-app-server': '本地 Codex',
 });
 
-/**
- * 桥接热更新端点 `POST /api/dsh/model` 的 normalizeReasoningEffort 当前**只接受**这三个
- * （src/bridge.js:622，t1 已核实并交接）。目录里声明的 medium / xhigh / off … 一律原样显示、
- * 原样写盘，绝不在这里过滤或映射成 high/max；只是「能不能热生效」要如实说（见 A③ 契约限制）。
- */
-const ENDPOINT_EFFORT_VALUES = ['low', 'high', 'max'];
-/** 桥接 loadConfig 在 dsh.reasoningEffort 缺失时的回落值（src/bridge.js REASONING_EFFORT_DEFAULT），仅用于显示。 */
+/** 桥接 loadConfig 在 dsh.reasoningEffort 缺失时的回落值（src/bridge.js REASONING_EFFORT_DEFAULT），用于旧配置显示与继承校验。 */
 const BRIDGE_DEFAULT_EFFORT = 'max';
-/** GET /api/dsh/models 的本地超时：桥接侧是 5s（session/modelCatalog），这里留 1s 余量。 */
+/** GET /api/dsh/models 的本地超时：桥接侧是 5s（模型目录），这里留 1s 余量。 */
 const CATALOG_TIMEOUT_MS = 6000;
 
 /** 子菜单里的「跟随全局」哨兵项：确认 = 从 modelOverrides 删掉这个 key。 */
@@ -451,7 +446,7 @@ function effortDisplay(entry) {
   }
   const own = ownEffortValue(entry);
   if (own) return own;
-  const g = globalEffortValue();
+  const g = inheritedEffort(state.work);
   return `跟随全局（${g ?? '未设置/模型默认'}）`;
 }
 
@@ -571,17 +566,20 @@ async function fetchCatalog() {
     const authHint = (res.status === 401 || res.status === 403)
       ? `；控制台令牌来源：${tokenSource}${token ? '' : '（没有取到任何令牌）'}`
       : '';
-    return degradedCatalog(`GET /api/dsh/models 返回 HTTP ${res.status} ${sanitizeInline(json?.error ?? text, 160)}${authHint}`, { tokenSource });
+    return degradedCatalog(`GET /api/dsh/models 返回 HTTP ${res.status} ${sanitizeInline(json?.error || '目录读取失败', 160)}${authHint}`, { tokenSource });
   }
   // 桥接自己报告的降级（目录异常/超时/空）优先：哪怕 providers 里混了东西也不当成功。
-  if (json.degraded === true || json.source === 'fallback') {
+  if (json.ok === false || json.degraded !== false || json.source !== 'dsh') {
     return degradedCatalog(`桥接报告目录降级：${sanitizeInline(json.error || '未给出原因')}`, { tokenSource });
   }
   const providers = normalizeCatalogProviders(json.providers);
   if (!providers.length) {
     return degradedCatalog('DSH 模型目录为空：没有可用的 provider/model', { tokenSource });
   }
-  return { loadedAt: Date.now(), status: 'ok', degraded: false, source: 'dsh', error: null, providers, tokenSource };
+  return {
+    loadedAt: Date.now(), status: 'ok', degraded: false, source: 'dsh', error: null,
+    providers, partial: json.partial === true, catalog: { groups: json.providers }, tokenSource,
+  };
 }
 
 /**
@@ -878,13 +876,13 @@ const HELP = `交互式模型管理器（会话模型 / 全局档位，只在 ex
   顶部是常驻额度行：按**当前光标所在会话实际使用的 provider** 报告额度（无查询能力 / API Key 不可用 /
   查询失败 / 真实数值分开说），其它有查询能力的源（MiniMax、DeepSeek）跟在后面；按 r 重新拉取。
   第二行是目录行：菜单内容来自运行中桥接的 GET /api/dsh/models（DSH 模型目录）；目录读不到时明确显示
-  「已降级 + 原因」，菜单只保留 DeepSeek 家族兜底（兼容 deepseek-account / deepseek-official，标「兜底·未验证」）。
+  「已降级 + 原因」，菜单仅供查看，不能保存（兼容 deepseek-account / deepseek-official，标「兜底·未验证」）。
   中间是列表：全部单会话条目（私人在前、群在后，各自号码升序）→ 全局档位 → exit；
-  每行形如「2. 私人会话 private:1420193228   deepseek-flash · 强度 high (实际: 无记录) ［跟随全局］」。
+  每行形如「2. 私人会话 private:示例私聊号   deepseek-flash · 强度 high (实际: 无记录) ［跟随全局］」。
   Enter 打开模型列表（=目录内容；单会话条目多一项「跟随全局」；光标默认停在**当前生效模型**上），
   选中模型后进入思考强度子菜单：只列该模型 reasoning.efforts 声明的档位（带 name/description），
-  无档位就显示「该模型不支持思考强度」并可直接 Enter 确认；切换模型会把 reasoningEffort 重置为
-  该模型 defaultEffort（无 default 则留空/跟随）并提示。列表里按 e 也可以直接改当前条目的强度。
+  切换后必须确认档位或留空，Esc 取消。off 是关闭思考，不等于留空。exit 写盘前重读目录并校验继承值。
+  列表里按 e 可直接改当前条目的强度，不改变未指定的供应商或模型。
   Esc（或 b）返回；r 刷新额度/目录/实际模型。
 
 安全约束：
@@ -898,10 +896,10 @@ const HELP = `交互式模型管理器（会话模型 / 全局档位，只在 ex
   - state/token-usage.jsonl 只读，绝不写。
 
 生效时机：写盘成功后，本工具会自动调一次运行中桥接的 POST /api/dsh/model 做**热生效**：
-  ① 端点那边**有变化** → 它自己备份 + 原子写 + 同步内存 + 递增档位 epoch；
-  ② **无变化**（本工具先把盘写好了，端点看到的就是这个值，属常态）→ 只同步内存：
-     wrote:false、backup:null、changes:[]，不写盘、不备份、不递增 epoch；
-  两种情况都会让已存在的会话在下一条消息就地重新 selectModel（不重启、不丢上下文），摘要按这两支给结论。
+  ① 桥接还需更新磁盘配置时，会先备份再原子写入，同步内存并递增档位 epoch。
+  ② 若本工具已写好磁盘配置，桥接只同步内存，返回 wrote:false、backup:null、changes:[]。
+     内存选模状态有变化时仍会递增 epoch。磁盘和内存均无变化时不递增 epoch。
+  epoch 递增后，已有会话会在下一条消息到达时重新选模，无需重启桥接，保留原上下文。
   思考强度按目标模型的真实目录声明校验：声明的 medium/xhigh/off 等原样发送（本工具不过滤、不映射）；
   清空/留空用显式 null 表达（省略字段 = 保持现值）。端点回读的 provider/model/强度/覆盖表全部一致
   才打印「已热生效」。
@@ -1123,11 +1121,12 @@ function catalogLine() {
     return `目录  ${C.dim}正在读取 ${catalogUrl()} …（DSH 目录 = 模型菜单内容）${C.reset}`;
   }
   if (c.degraded) {
-    return `目录  ${C.yellow}已降级：DSH 目录读取失败，已退回仅 DeepSeek 的兜底${C.reset}`
+    return `目录  ${C.yellow}已降级：DSH 目录读取失败，仅可查看，禁止更改${C.reset}`
       + ` ${C.dim}（原因：${sanitizeInline(c.error, 240)}；兜底项未经本次目录验证，菜单里标「兜底·未验证」）${C.reset}`;
   }
   const models = c.providers.reduce((n, p) => n + p.models.length, 0);
   return `目录  ${C.green}DSH 模型目录${C.reset} ${c.providers.length} 个 provider / ${models} 个模型`
+    + (c.partial ? '（部分供应商不可用）' : '')
     + ` ${C.dim}（${timeOf(c.loadedAt)} 拉取，按 r 刷新；菜单内容 = 目录内容）${C.reset}`;
 }
 
@@ -1236,8 +1235,8 @@ function catalogMenuNotice() {
   const menu = catalogProvidersForMenu();
   if (!menu.degraded) return [];
   return [
-    `目录降级：DSH 目录读取失败，已退回仅 DeepSeek 的兜底（原因：${sanitizeInline(menu.reason, 200)}）。`,
-    '以下兜底项的 provider/model 未经本次目录验证（标「兜底·未验证」）；目录恢复后按 r 重新读取。',
+    `目录降级：DSH 目录读取失败，仅可查看，禁止更改（原因：${sanitizeInline(menu.reason, 200)}）。`,
+    '以下兜底项未经目录验证，不可选择；目录恢复后按 r 重新读取。',
   ];
 }
 
@@ -1315,33 +1314,16 @@ function openModelSubmenu(entry) {
   state.message = note;
 }
 
-/**
- * 档位提示（A③ 用户授权修订）：档位按目标模型的真实目录声明校验，TUI 不过滤、不映射。
- * 唯一要提醒的是**桥接版本**：只有已包含 t5（A① 授权修订）的桥接才会按目录声明接受
- * medium/xhigh/off；更老的桥接仍只认 low/high/max，会在热更新时 400（改动仍已写盘）。
- */
-function effortContractNotice(model) {
-  const declared = [];
-  if (model?.defaultEffort) declared.push(model.defaultEffort);
-  for (const e of model?.efforts ?? []) declared.push(e.id);
-  const outsideLegacy = [...new Set(declared)].filter((id) => !ENDPOINT_EFFORT_VALUES.includes(String(id).toLowerCase()));
-  if (!outsideLegacy.length) return [];
-  return [
-    `提示：${outsideLegacy.join('/')} 是目标模型目录声明的档位，会被原样写入配置并原样发给热更新端点（不过滤、不改名）。`
-      + `桥接需为含 t5 兼容扩展的版本才会按声明接受它；更老的桥接只认 ${ENDPOINT_EFFORT_VALUES.join('/')}，`
-      + '会被 400 拒绝热生效（改动已写盘，重启后按磁盘加载）。这是已知的版本差异，摘要会如实报告成败。',
-  ];
-}
-
 /** 二级菜单②：思考强度 = 所选模型 reasoning.efforts 的档位（A③）；没有档位时给一条可确认的信息项。 */
 function openEffortSubmenu(entry, model, { afterSwitch = null } = {}) {
   const isGlobal = entry.type === 'global';
-  const shown = isGlobal ? globalEffortValue() : ownEffortValue(entry);
+  const shown = afterSwitch?.changed ? null : (isGlobal ? globalEffortValue() : ownEffortValue(entry));
   const items = [];
   const notice = [];
   if (afterSwitch) notice.push(afterSwitch.summary);
   let cursor = 0;
-  if (!model) {
+  if (!model || model.fallback) {
+    model = null;
     items.push({
       info: true,
       label: '该模型不在目录里：思考强度未知',
@@ -1350,16 +1332,15 @@ function openEffortSubmenu(entry, model, { afterSwitch = null } = {}) {
   } else if (!model.efforts.length) {
     items.push({
       info: true,
-      label: model.fallback ? '思考强度未知（兜底·未验证）' : '该模型不支持思考强度',
-      detail: model.fallback
-        ? '目录不可用，无法确认它声明了哪些档位：直接按 Enter 确认（不写 reasoningEffort）'
-        : 'reasoning.efforts 为空：直接按 Enter 确认（不写 reasoningEffort）',
+      label: '该模型没有可选档位',
+      detail: isGlobal ? 'Enter 明确清空原档位，Esc 取消' : 'Enter 明确清空原覆盖档位并继承全局，Esc 取消',
     });
   } else {
     for (const e of model.efforts) {
       const bits = [
         e.name && e.name !== e.id ? e.name : null,
         e.description || null,
+        e.id === 'off' ? '关闭思考（区别于未设置）' : null,
         e.id === model.defaultEffort ? '（defaultEffort）' : null,
         shown === e.id ? '← 当前' : null,
       ].filter(Boolean);
@@ -1367,7 +1348,7 @@ function openEffortSubmenu(entry, model, { afterSwitch = null } = {}) {
     }
     // 全局「留空/跟随」= 写 ""（显式未设置）；会话 = 覆盖表里没有 reasoningEffort（跟随时才是当前）。
     // 全局「缺字段」表示老配置默认 max，不能标成「当前=留空」，否则会把状态说错。
-    const clearIsCurrent = isGlobal ? state.work?.dsh?.reasoningEffort === '' : !shown;
+    const clearIsCurrent = !afterSwitch?.changed && (isGlobal ? state.work?.dsh?.reasoningEffort === '' : !shown);
     items.push({
       clear: true,
       label: '留空 / 跟随',
@@ -1379,9 +1360,11 @@ function openEffortSubmenu(entry, model, { afterSwitch = null } = {}) {
       current: clearIsCurrent,
     });
     const hit = items.findIndex((i) => i.current);
-    cursor = hit >= 0 ? hit : items.findIndex((i) => i.effort && i.effort.id === model.defaultEffort);
+    const suggested = resetEffortModeForModel(model);
+    cursor = hit >= 0 ? hit : items.findIndex((i) => suggested.mode === 'set' ? i.effort?.id === suggested.value : i.clear);
+    if (shown && hit < 0) notice.push(`原档位「${shown}」不适用，请重新选择或明确清空。`);
   }
-  notice.push(...effortContractNotice(model));
+  if (model) notice.push(`目标：${model.provider}/${model.model}。按 Enter 确认，Esc 取消；不自动映射旧档位。`);
   const labelWidth = Math.max(...items.map((i) => displayWidth(i.label))) + 3;
   state.submenu = {
     level: 'effort',
@@ -1399,26 +1382,12 @@ function openEffortSubmenu(entry, model, { afterSwitch = null } = {}) {
 }
 
 function closeSubmenu(explicitMessage) {
-  const sm = state.submenu;
   state.submenu = null;
   if (explicitMessage) {
     state.message = explicitMessage;
     return;
   }
-  // 从「刚切完模型」的档位菜单里返回：模型改动已经记进内存了，不能说「未改动」（踩过这种误导）。
-  if (sm?.level === 'effort' && sm.afterSwitch) {
-    state.message = `已返回列表：${sm.afterSwitch.summary}；思考强度保持当前值（未再改动）`;
-    return;
-  }
   state.message = '已返回列表（未改动）';
-}
-
-function effortSnapshot(entry) {
-  return JSON.stringify({
-    sel: entry.type === 'global' ? globalSelection(state.work) : effectiveSelection(state.work, entry.key),
-    // 全局用原始值（区分 undefined 缺字段 / '' 显式未设置 / 具体档位），单会话用覆盖表里的值。
-    effort: entry.type === 'global' ? state.work?.dsh?.reasoningEffort : ownEffortValue(entry),
-  });
 }
 
 function confirmSubmenu() {
@@ -1437,6 +1406,10 @@ function confirmModelItem() {
   const item = sm.items[sm.cursor];
   const entry = sm.entry;
   const label = entry.type === 'global' ? '全局档位' : entry.key;
+  if (catalogProvidersForMenu().degraded || item.model?.fallback) {
+    closeSubmenu('目录暂不可用，未改动。按 r 重试。');
+    return;
+  }
   if (item.follow) {
     applyFollowGlobal(state.work, entry.key);
     state.submenu = null;
@@ -1451,76 +1424,40 @@ function confirmModelItem() {
   }
   const model = item.model;
   const cur = entry.type === 'global' ? globalSelection(state.work) : effectiveSelection(state.work, entry.key);
-  const sameModel = cur.provider === model.provider && cur.model === model.model;
-  const beforeEffort = entry.type === 'global' ? globalEffortValue() : ownEffortValue(entry);
-  const reset = sameModel ? EFFORT_KEEP : resetEffortModeForModel(model);
-  if (entry.type === 'global') applyGlobal(state.work, { provider: model.provider, model: model.model }, reset);
-  else applyOverride(state.work, entry.key, { provider: model.provider, model: model.model }, reset);
-  const afterEffort = entry.type === 'global' ? globalEffortValue() : ownEffortValue(entry);
-  let summary;
-  if (sameModel && beforeEffort === afterEffort) {
-    summary = `模型未变化：${model.model}（provider ${model.provider}）`;
-  } else if (reset.mode === 'set') {
-    summary = `已记录（内存）：${label} → ${model.model}（provider ${model.provider}）；`
-      + `思考强度已重置为该模型 defaultEffort「${reset.value}」`;
-  } else {
-    const clearText = entry.type === 'global'
-      ? 'reasoningEffort 已留空（dsh.reasoningEffort = ""，跟随模型默认档位）'
-      : 'reasoningEffort 已留空/跟随';
-    const why = model.fallback
-      ? '该兜底模型未经目录验证（档位未知）'
-      : (model.efforts.length ? '该模型没有 defaultEffort' : '该模型未声明任何思考档位（不支持思考强度）');
-    summary = `已记录（内存）：${label} → ${model.model}（provider ${model.provider}）；${why} ⇒ ${clearText}`;
-    if (beforeEffort !== null && beforeEffort !== '') summary += `（原档位「${beforeEffort}」已清除，不残留旧模型的档位）`;
-  }
-  openEffortSubmenu(entry, model, { afterSwitch: { summary } });
+  const changed = cur.provider !== model.provider || cur.model !== model.model;
+  const prev = entry.type === 'global' ? globalEffortValue() : (ownEffortValue(entry) ?? globalEffortValue());
+  const stale = changed && prev && !model.efforts.some((e) => e.id === prev);
+  const summary = `${label}：${cur.provider}/${cur.model} → ${model.provider}/${model.model}`
+    + (stale ? `。旧档位「${prev}」不可用，请重新选择或明确清空。` : '');
+  // 仅预览目标；直至用户确认档位，Esc 或 r 均不得把新供应商或默认档写入工作副本。
+  openEffortSubmenu(entry, model, { afterSwitch: { changed, summary } });
 }
 
-/** 档位项确认：把选中的真实档位写进内存（global → dsh.reasoningEffort；会话 → 覆盖表）。 */
 function confirmEffortItem() {
-  const sm = state.submenu;
-  const item = sm.items[sm.cursor];
-  const entry = sm.entry;
-  const label = entry.type === 'global' ? '全局档位' : entry.key;
-  if (item.info) {
-    const model = sm.model;
-    const before = effortSnapshot(entry);
-    if (model) {
-      const cur = entry.type === 'global' ? globalSelection(state.work) : effectiveSelection(state.work, entry.key);
-      if (entry.type === 'global') applyGlobal(state.work, cur, EFFORT_CLEAR);
-      else applyOverride(state.work, entry.key, cur, EFFORT_CLEAR);
-    }
-    const changed = before !== effortSnapshot(entry);
-    const head = model
-      ? (model.fallback ? '思考强度未知（兜底·未验证）' : '该模型不支持思考强度')
-      : '该模型不在目录里：思考强度未知';
-    const tail = model
-      ? (changed ? '；reasoningEffort 已留空/跟随（旧档位已清除）' : '；没有需要清除的 reasoningEffort')
-      : '；未改动（不臆造能力）';
-    state.submenu = null;
-    state.message = [sm.afterSwitch?.summary, `${head}，已确认${tail}（${label}）`].filter(Boolean).join('；');
+  const { entry, model, items, cursor, afterSwitch } = state.submenu;
+  const item = items[cursor];
+  if (!model || model.fallback || catalogProvidersForMenu().degraded) {
+    closeSubmenu('该模型不在有效目录中，未改动。');
     return;
   }
-  const before = effortSnapshot(entry);
-  const mode = item.clear ? EFFORT_CLEAR : effortSet(item.effort.id);
-  const cur = entry.type === 'global' ? globalSelection(state.work) : effectiveSelection(state.work, entry.key);
-  if (entry.type === 'global') applyGlobal(state.work, cur, mode);
-  else applyOverride(state.work, entry.key, cur, mode);
-  const changed = before !== effortSnapshot(entry);
-  const text = item.clear ? '留空/跟随' : item.effort.id;
-  let head = changed
-    ? `已记录（内存）：${label} 思考强度 → ${text}（${entry.type === 'global' ? 'dsh.reasoningEffort' : '覆盖表 reasoningEffort'}）`
-    : (sm.afterSwitch
-      ? `保持 ${label} 的思考强度 ${text}（换模型时已重置到该值，未再改动）`
-      : `未变化：${label} 的思考强度已经是 ${text}`);
-  if (item.clear && entry.type === 'global') {
-    head += '；磁盘写 ""（显式未设置，重启也不会回退 max）';
+  const mode = item.clear || item.info ? EFFORT_CLEAR : effortSet(item.effort.id);
+  const sel = { provider: model.provider, model: model.model };
+  if (entry.type === 'global') {
+    applyGlobal(state.work, sel, mode);
+  } else if (afterSwitch) {
+    applyOverride(state.work, entry.key, sel, mode);
+  } else {
+    // 按 e 只改档位，不能把原先继承的 provider/model 固定在当时的全局值。
+    const table = ensureOverrideTable(state.work);
+    const next = { ...overrideOf(state.work, entry.key) };
+    if (mode.mode === 'clear') delete next.reasoningEffort;
+    else next.reasoningEffort = mode.value;
+    if (Object.keys(next).length) table[entry.key] = next;
+    else delete table[entry.key];
   }
-  if (!item.clear && !ENDPOINT_EFFORT_VALUES.includes(String(item.effort.id).toLowerCase())) {
-    head += `；提示：该档位已按目录声明原样写入并发给端点；若桥上仍是旧版（只认 ${ENDPOINT_EFFORT_VALUES.join('/')}）会被拒，摘要会如实报告`;
-  }
-  state.submenu = null;
-  state.message = [sm.afterSwitch?.summary, head].filter(Boolean).join('；');
+  const label = entry.type === 'global' ? '全局' : entry.key;
+  const effort = mode.mode === 'set' ? mode.value : (entry.type === 'global' ? '未设置，使用模型默认' : '留空，继承全局');
+  closeSubmenu(`已确认（仅内存）：${label} → ${sel.provider}/${sel.model}，思考强度：${effort}。`);
 }
 
 /** 主列表里按 e：直接给当前条目的生效模型选思考强度（不换模型）。 */
@@ -1542,6 +1479,7 @@ function moveSubmenuCursor(delta) {
 
 /** r：强制重读「实际模型」快照 + 重新读 DSH 目录（A② 的菜单可能变）+ 重新查额度。 */
 async function refreshAll() {
+  if (state.submenu) closeSubmenu('已取消未确认的选择。刷新后请重新打开菜单。');
   reloadLedger(true); // r 也强制重读「实际模型」快照（与额度、目录一起刷新）
   const catalogPromise = fetchCatalog();
   if (state.args.noQuota) {
@@ -1661,6 +1599,36 @@ async function finishAndExit(code) {
   process.exit(code);
 }
 
+function inheritedEffort(cfg) {
+  return cfg?.dsh?.reasoningEffort === undefined ? BRIDGE_DEFAULT_EFFORT : globalEffortValue(cfg);
+}
+
+// 只查实际受影响的会话；不能用全局值覆盖独立会话，也不能把旧供应商档位带给新供应商。
+function selectionProblem(snapshot, orig, work) {
+  if (snapshot?.degraded !== false || snapshot.source !== 'dsh' || !snapshot.catalog) {
+    return snapshot?.error || '模型目录不可用';
+  }
+  const selection = (cfg, key) => {
+    const own = key && overrideOf(cfg, key)?.reasoningEffort;
+    return { ...effectiveSelection(cfg, key), effort: own || inheritedEffort(cfg) };
+  };
+  const before = overrideTable(orig);
+  const after = overrideTable(work);
+  for (const key of [null, ...new Set([...Object.keys(before), ...Object.keys(after)])]) {
+    const prev = selection(orig, key);
+    const next = selection(work, key);
+    if (deepEqualJson(prev, next) && deepEqualJson(key ? before[key] : orig.dsh, key ? after[key] : work.dsh)) continue;
+    const { provider, model, effort } = next;
+    const entry = snapshot.providers.find(p => p.id === provider)?.models.find(m => m.id === model);
+    const where = key || '全局';
+    if (!entry) return `${where}：当前目录无 ${provider}/${model}`;
+    if (effort === null) continue;
+    const checked = resolveEffortForModel(snapshot.catalog, provider, model, effort);
+    if (!checked.ok) return `${where}：${checked.reason}。请重选受支持档位，或明确清空；会话留空会继承全局档位。`;
+  }
+  return null;
+}
+
 // ── exit：一次性原子写盘 ─────────────────────────────────────────────────────
 async function finish() {
   state.done = true;
@@ -1671,6 +1639,16 @@ async function finish() {
   if (!rows.length) {
     push('无改动，未写盘（未新建备份、未改动任何文件）。');
     process.stdout.write(`\n${out.join('\n')}\n`);
+    return;
+  }
+
+  // 先重读实际目录，再做文件并发检查；任何目录错误不得留下备份、部分更新或热应用请求。
+  const snapshot = state.args.dryRun ? state.catalog : await fetchCatalog();
+  const problem = selectionProblem(snapshot, state.orig, state.work);
+  if (problem) {
+    process.stdout.write(`\n未写盘、未热应用：${sanitizeInline(problem, 320)}\n`);
+    process.exitCode = 1;
+    await finishAndExit(1);
     return;
   }
 
@@ -1852,7 +1830,9 @@ function endpointPatch() {
     if (w.provider !== undefined) entry.provider = w.provider;
     if (w.model !== undefined) entry.model = w.model;
     if (w.reasoningEffort !== undefined) entry.reasoningEffort = w.reasoningEffort;
-    else if (o.reasoningEffort !== undefined) entry.reasoningEffort = null; // 磁盘已清空 → 端点也显式清空
+    else if (o.reasoningEffort !== undefined || w.provider !== o.provider || w.model !== o.model) {
+      entry.reasoningEffort = null; // 换模型且未设档位时，明确要求桥接清空旧会话档位。
+    }
     patch[key] = entry;
   }
   for (const key of Object.keys(origTable)) {
@@ -1863,7 +1843,8 @@ function endpointPatch() {
     if (state.work?.dsh?.[field] !== state.orig?.dsh?.[field]) dsh[field] = state.work.dsh[field];
   }
   // 全局档位：null = 显式清空（t5 协议）；字符串原样发，由桥接按目标模型目录声明校验。
-  if (JSON.stringify(state.work?.dsh?.reasoningEffort) !== JSON.stringify(state.orig?.dsh?.reasoningEffort)) {
+  if (Object.keys(dsh).length || JSON.stringify(state.work?.dsh?.reasoningEffort) !== JSON.stringify(state.orig?.dsh?.reasoningEffort)) {
+    Object.assign(dsh, globalSelection(state.work));
     const v = state.work?.dsh?.reasoningEffort;
     dsh.reasoningEffort = (v === undefined || v === null || v === '') ? null : v;
   }
@@ -1927,7 +1908,7 @@ async function hotApplyModel() {
       : '';
     return {
       attempted: true, state: 'failed', port, url, tokenSource,
-      reason: `HTTP ${res.status} ${String(json?.error ?? text).trim().slice(0, 160)}${authHint}`,
+      reason: `HTTP ${res.status} ${sanitizeInline(json?.error || '热更新无有效回执', 160)}${authHint}`,
       lines,
     };
   }
@@ -1942,11 +1923,13 @@ async function hotApplyModel() {
   if (Object.prototype.hasOwnProperty.call(dsh, 'reasoningEffort')) {
     const wantEffort = normalizeEffortValue(want.reasoningEffort);
     const gotEffort = normalizeEffortValue(applied.reasoningEffort);
-    if (wantEffort !== gotEffort) {
+    if (!Object.hasOwn(applied, 'reasoningEffort') || wantEffort !== gotEffort) {
       diffs.push(`reasoningEffort 期望 ${wantEffort ?? '(清空/未设置)'}、桥接回读 ${gotEffort ?? '(空)'}`);
     }
   }
-  if (applied.modelOverrides !== undefined
+  if ((Object.keys(patch).length || removals.length) && applied.modelOverrides === undefined) {
+    diffs.push('桥接未返回 modelOverrides，无法核实覆盖表');
+  } else if (applied.modelOverrides !== undefined
     && canonicalJson(normalizeOverridesForCompare(applied.modelOverrides))
       !== canonicalJson(normalizeOverridesForCompare(want.modelOverrides))) {
     diffs.push('modelOverrides 回读值与内存快照不一致');
@@ -1976,21 +1959,12 @@ function closingHintState(hotState, hot = {}) {
   const port = hot.port ?? consolePort();
   switch (hotState) {
     case 'ok': {
-      // 真端点的常态是 wrote:false：本工具已经把 config.json 写好，端点重读后「该改的字段已经是目标值」，
-      // 于是只同步内存、不写盘不备份不递增 epoch。别把它说成「桥接又改写了一遍」，也别拿 epoch 冒充变化。
-      const changed = Array.isArray(hot.changes) ? hot.changes.length : 0;
-      const effortNote = hot.effortSent
-        ? `；思考强度${hot.sentEffortText ? `（${hot.sentEffortText}）` : ''}也已同步（端点回读一致）`
-        : '';
-      if (hot.wrote) {
-        const epoch = Number.isFinite(Number(hot.epoch)) ? `（档位 epoch 已递增到 ${hot.epoch}）` : '';
-        return [
-          `${C.green}已热生效${C.reset}：端点又改写了 ${changed} 处并同步了内存${epoch}${effortNote}，**下一条消息生效**（不重启、不丢上下文）。`,
-          '  桥接侧也留了一份写前备份（config.json.bak-model-<时间戳>，见 bridge.log），本工具自己的备份见上面。',
-        ];
-      }
+      const epoch = Number.isInteger(hot.epoch) ? `（当前 epoch=${hot.epoch}）` : '';
+      const effort = hot.effortSent ? `；思考强度已核对：${hot.sentEffortText}` : '';
       return [
-        `${C.green}已热生效${C.reset}：桥接内存档位已同步（端点回读一致、wrote:false —— 磁盘已由本工具写好，无需再写、未递增 epoch）${effortNote}，**下一条消息生效**（不重启、不丢上下文）。`,
+        `${C.green}已热生效${C.reset}：桥接内存已同步，端点回读一致${epoch}${effort}。`,
+        hot.wrote ? '  桥接端点另有磁盘更新。' : '  磁盘已由本工具写好，端点未重复写入。',
+        '  下条消息时重新选模；此回执不代表模型请求已经成功。',
       ];
     }
     case 'unreachable':
@@ -2002,18 +1976,10 @@ function closingHintState(hotState, hot = {}) {
           ? `桥接端点拒绝了这次热更新（${hot.reason}）`
           : `桥接端点返回 ok 但回读值对不上（${hot.reason}）`;
       const lines = [
-        `${C.yellow}未能热生效${C.reset}：${why}。`,
-        '  config.json 已经写好，改动**不会丢**；但运行中的桥接仍用旧档位，**下一条消息还是旧模型**。',
-        '  让它生效：运行 restart.bat（或关掉再双击 start.bat）。重启只清内存态，会话映射与上下文都不动。',
-        '  若桥接本来就没在跑，下次启动自然读到新配置，不用额外操作。',
+        `${C.yellow}未能热生效或无法确认${C.reset}：${why}。`,
+        '  配置文件已经写盘，但未确认运行中的桥接设置一致。请刷新目录，核对供应商、模型和继承的档位。',
+        '  若目录或授权异常，请先解决原因。不要把不支持的档位替换成其它档位或改用其它供应商。',
       ];
-      if (hotState === 'failed' && /reasoningEffort|reasoning.?effort|思考强度|effort/i.test(String(hot.reason ?? ''))) {
-        lines.push(
-          `  ${C.yellow}这次拒绝点名了思考强度${C.reset}：目录档位（medium/xhigh/off…）只有含 t5 兼容扩展的桥接`
-            + '才会按目标模型声明接受，旧版桥接只认 low/high/max。配置文件已按目录声明原样写好（未改名、未降级），'
-            + '重启到含 t5 的桥接后按磁盘加载即可。',
-        );
-      }
       return lines;
     }
     case 'skipped-flag':

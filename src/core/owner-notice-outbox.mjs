@@ -117,7 +117,7 @@ export function renderOwnerNotice(event, { timeZoneOffsetMinutes = 480 } = {}) {
   if (event?.kind === 'tool-surface-recovered') {
     return `【工具自愈】小黑盒工具已恢复可见（此前连续 ${event.consecutiveMisses} 次检查缺失，最近一次缺失在北京时间 ${hhmm}）。本提示由本地插件触发，不是平台报警。`;
   }
-  return `【工具自愈】小黑盒工具连续 ${event.consecutiveMisses} 次检查不可见（缺失 ${event.missingCount} 个，最后可见于北京时间 ${hhmm}）。本提示由本地插件触发，不是平台报警；若持续出现请检查 XhhMCP 服务与 DSH 插件是否加载。`;
+  return `【工具自愈】小黑盒工具连续 ${event.consecutiveMisses} 次检查不可见（缺失 ${event.missingCount} 个，本次缺失检查时间为北京时间 ${hhmm}）。本提示由本地插件触发，不是平台报警；若持续出现请检查 XhhMCP 服务与 DSH 插件是否加载。`;
 }
 
 function freshState() {

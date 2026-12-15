@@ -1,10 +1,12 @@
 import { existsSync, lstatSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { openOfflineStore } from './qzone-store-offline.mjs';
-import { createQzoneConsoleGateway } from './qzone-console-gateway.mjs';
-import { beijingDay } from './qzone-policy-offline.mjs';
-import { pruneOfflineAudit } from './qzone-audit-offline.mjs';
+import { beijingDay, resetDailyCounter } from './qzone-policy-offline.mjs';
+import { pruneOfflineAudit, formatAuditRecord, isSafeQzoneAuditId, appendOfflineAudit } from './qzone-audit-offline.mjs';
 import { createAuditJsonl } from './qzone-audit-jsonl-offline.mjs';
+import * as columnAuth from './console-column-auth.mjs';
+import { configureOfflineQzone, resetOfflineQuota, restoreOfflinePause, restoreOfflineAuditFault } from './qzone-admin-offline.mjs';
+import { qzoneOfflineStatus } from './qzone-status-offline.mjs';
 
 // ── AUDIT-CLEANUP VISIBILITY: closed vocabularies ───────────────────────────────────────────
 //
@@ -233,6 +235,7 @@ function projectSide(side) {
 // The caller must authenticate getIdentity and bind it to the active SnowLuma
 // connection. This runtime manages console state only; it sends no QQ actions.
 export async function openQzoneConsoleRuntime({ stateDir, consoleToken, getIdentity, authorizeConsole, verifyCsrf, isAgentPaused,
+  createGateway,
   auditJsonlDir, now = Date.now, schedule = setTimeout, cancelSchedule = clearTimeout,
   enableAuditFaultRestore = false, operationApprovals,
   // OPTIONAL PLUGIN DATABASE (t55). A path to the QQ-space plugin's own SQLite file
@@ -249,6 +252,7 @@ export async function openQzoneConsoleRuntime({ stateDir, consoleToken, getIdent
   // configuration the plugin has never adopted. Absent file ⇒ `pluginStore` stays null and the routes
   // answer `plugin-state-unavailable`.
   pluginStatePath } = {}) {
+  if (typeof createGateway !== 'function') throw new TypeError('missing QZone console gateway factory');
   // CONSTRUCTION-TIME OPT-IN, EXPLICIT BOOLEAN ONLY, DEFAULT false.
   //
   // This flag only decides whether the gateway's `/audit/fault/restore` route EXISTS. It is read here
@@ -534,9 +538,19 @@ export async function openQzoneConsoleRuntime({ stateDir, consoleToken, getIdent
     // `dispatchAvailable` value: it only adds a management recovery route.
     // `operationApprovalsBroker` is likewise NOT a dispatch option: it adds the operator decision
     // route only, and `dispatchAvailable` stays false either way.
-    const handle = createQzoneConsoleGateway({ store, stateDir, selfId, consoleToken,
+    const gatewayOptions = { store, stateDir, selfId, consoleToken,
       authorizeConsole, verifyCsrf, isAgentPaused, now, enableAuditFaultRestore,
-      operationApprovals: operationApprovalsBroker, pluginStore });
+      operationApprovals: operationApprovalsBroker, pluginStore };
+    const sharedGatewayDependencies = {
+        columnAuth: { forgotResetPassword: columnAuth.forgotResetPassword, getAuthStatus: columnAuth.getAuthStatus,
+          revokeSession: columnAuth.revokeSession, setPassword: columnAuth.setPassword,
+          verifyPassword: columnAuth.verifyPassword, verifySession: columnAuth.verifySession },
+        appendOfflineAudit,
+        admin: { configureOfflineQzone, resetOfflineQuota, restoreOfflinePause, restoreOfflineAuditFault,
+          formatAuditRecord, isSafeQzoneAuditId, qzoneOfflineStatus, resetDailyCounter },
+      };
+    const handle = createGateway(gatewayOptions, sharedGatewayDependencies);
+    if (typeof handle !== 'function') throw new TypeError('invalid QZone console gateway handler');
     let timer;
     let closed = false;
     const scheduleCleanup = () => {

@@ -7,7 +7,7 @@ rem permission it prints a copy-pasteable command and exits 0.
 rem See docs/guides/SECURITY_BASELINE.md ("secrets at rest").
 node scripts\harden-state-acl.mjs --quiet
 :loop
-node src/bridge.js
+node "%~dp0src\bridge.js" --portbridge-guarded
 set code=%errorlevel%
 if "%code%"=="2" goto bridge-busy
 echo [%date% %time%] bridge exited (code %code%), restarting in 5 seconds...

@@ -13,3 +13,32 @@
 # 只针对 .js：与上面 .mjs 同理。范围仍然窄——只碰 .js，不动 .bat 与其它类型。
 # 注意：r3-bridge.js / r3-mcp.js 被 git 判为二进制（i/-text），本规则不会碰它们。
 *.js text eol=lf
+
+# 1.2.1 的离线校验按发行文件原始字节计算。保留各文件的原始换行，包括批处理的 CRLF。
+/Basic/** -text !eol
+/Selectable/** -text !eol
+/assets/** -text !eol
+/config/** -text !eol
+/docs/** -text !eol
+/dsh/** -text !eol
+/offline/** -text !eol
+/plugins/** -text !eol
+/public/** -text !eol
+/roles/** -text !eol
+/scripts/** -text !eol
+/shared/** -text !eol
+/src/** -text !eol
+/LICENSE -text !eol
+/SHA256SUMS.txt -text !eol
+/THIRD-PARTY.md -text !eol
+/WINDOWS-安装指南.md -text !eol
+/config.example.json -text !eol
+/install-offline.cmd -text !eol
+/package-lock.json -text !eol
+/package.json -text !eol
+/restart.bat -text !eol
+/start.bat -text !eol
+/切换模型到DeepSeek.bat -text !eol
+/切换模型到MiniMax.bat -text !eol
+/更新说明.md -text !eol
+/模型管理.bat -text !eol

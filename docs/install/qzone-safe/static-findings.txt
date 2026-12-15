@@ -1,0 +1,84 @@
+QZone installation file coverage for the 1.2.1 offline candidate
+
+Paths start at the distribution root. SHA-256 values are recorded in the adjacent CSV files.
+All files in each plug-in directory are starting points (line 1). The scanner follows literal relative
+import/export targets and new URL paths in sorted breadth-first order. The first matching source line
+is stored in first_discovery_line. Includes the retained write-permit-via-bridge.mjs URL target.
+This regular-expression check cannot establish arbitrary computed imports, host installation,
+plug-in activation, live connectivity or permission to write to QZone.
+
+[root]
+66 files (15 plug-in files) and 109 relative references.
+Missing literal relative targets: none.
+Local URL targets:
+  plugins/qzone-safe/write-permit-via-bridge.mjs:46 -> src/qzone-write-permit-ipc.mjs
+Non-relative imports (Node builtins and the DSH host dependency):
+  plugins/qzone-safe/host-assembly.mjs:85 -> node:crypto
+  plugins/qzone-safe/host-assembly.mjs:86 -> node:fs
+  plugins/qzone-safe/host-assembly.mjs:87 -> node:path
+  plugins/qzone-safe/native-tool.mjs:4 -> node:fs/promises
+  plugins/qzone-safe/native-tool.mjs:5 -> node:path
+  plugins/qzone-safe/native-tool.mjs:6 -> node:url
+  plugins/qzone-safe/native-tool.mjs:317 -> @deepseek-ai/dsh-tools
+  plugins/qzone-safe/source-register-listener.mjs:41 -> node:http
+  plugins/qzone-safe/source-register-listener.mjs:42 -> node:crypto
+  plugins/qzone-safe/write-permit-via-bridge.mjs:39 -> node:fs
+  plugins/qzone-safe/write-permit-via-bridge.mjs:40 -> node:url
+  shared/safe-fetch.mjs:8 -> node:dns
+  shared/safe-fetch.mjs:9 -> node:net
+  shared/safe-fetch.mjs:10 -> node:http
+  shared/safe-fetch.mjs:11 -> node:https
+  shared/safe-fetch.mjs:12 -> node:string_decoder
+  src/core/owner-notice-bridge-wiring.mjs:12 -> node:path
+  src/core/owner-notice-outbox.mjs:24 -> node:crypto
+  src/core/owner-notice-outbox.mjs:25 -> node:fs/promises
+  src/core/owner-notice-outbox.mjs:26 -> node:path
+  src/core/qzone-health-probe-runtime.mjs:1 -> node:crypto
+  src/core/qzone-operation-authorization-offline.mjs:52 -> node:crypto
+  src/core/qzone-replay-claim-offline.mjs:49 -> node:crypto
+  src/core/qzone-runtime-wiring.mjs:59 -> node:crypto
+  src/core/qzone-settlement-offline.mjs:3 -> node:crypto
+  src/core/qzone-store-offline.mjs:3 -> node:sqlite
+  src/core/qzone-store-offline.mjs:4 -> node:fs
+  src/core/qzone-trusted-binding.mjs:34 -> node:crypto
+  src/core/qzone-write-audit-broker-adapter-offline.mjs:95 -> node:crypto
+  src/qzone-write-permit-ipc.mjs:39 -> node:http
+  src/qzone-write-permit-ipc.mjs:40 -> node:crypto
+
+[Basic]
+66 files (15 plug-in files) and 109 relative references.
+Missing literal relative targets: none.
+Local URL targets:
+  Basic/plugins/qzone-safe/write-permit-via-bridge.mjs:46 -> Basic/src/qzone-write-permit-ipc.mjs
+Non-relative imports (Node builtins and the DSH host dependency):
+  Basic/plugins/qzone-safe/host-assembly.mjs:85 -> node:crypto
+  Basic/plugins/qzone-safe/host-assembly.mjs:86 -> node:fs
+  Basic/plugins/qzone-safe/host-assembly.mjs:87 -> node:path
+  Basic/plugins/qzone-safe/native-tool.mjs:4 -> node:fs/promises
+  Basic/plugins/qzone-safe/native-tool.mjs:5 -> node:path
+  Basic/plugins/qzone-safe/native-tool.mjs:6 -> node:url
+  Basic/plugins/qzone-safe/native-tool.mjs:317 -> @deepseek-ai/dsh-tools
+  Basic/plugins/qzone-safe/source-register-listener.mjs:41 -> node:http
+  Basic/plugins/qzone-safe/source-register-listener.mjs:42 -> node:crypto
+  Basic/plugins/qzone-safe/write-permit-via-bridge.mjs:39 -> node:fs
+  Basic/plugins/qzone-safe/write-permit-via-bridge.mjs:40 -> node:url
+  Basic/src/core/owner-notice-bridge-wiring.mjs:12 -> node:path
+  Basic/src/core/owner-notice-outbox.mjs:24 -> node:crypto
+  Basic/src/core/owner-notice-outbox.mjs:25 -> node:fs/promises
+  Basic/src/core/owner-notice-outbox.mjs:26 -> node:path
+  Basic/src/core/qzone-health-probe-runtime.mjs:1 -> node:crypto
+  Basic/src/core/qzone-operation-authorization-offline.mjs:52 -> node:crypto
+  Basic/src/core/qzone-replay-claim-offline.mjs:49 -> node:crypto
+  Basic/src/core/qzone-runtime-wiring.mjs:59 -> node:crypto
+  Basic/src/core/qzone-settlement-offline.mjs:3 -> node:crypto
+  Basic/src/core/qzone-store-offline.mjs:3 -> node:sqlite
+  Basic/src/core/qzone-store-offline.mjs:4 -> node:fs
+  Basic/src/core/qzone-trusted-binding.mjs:34 -> node:crypto
+  Basic/src/core/qzone-write-audit-broker-adapter-offline.mjs:95 -> node:crypto
+  Basic/src/qzone-write-permit-ipc.mjs:39 -> node:http
+  Basic/src/qzone-write-permit-ipc.mjs:40 -> node:crypto
+  shared/safe-fetch.mjs:8 -> node:dns
+  shared/safe-fetch.mjs:9 -> node:net
+  shared/safe-fetch.mjs:10 -> node:http
+  shared/safe-fetch.mjs:11 -> node:https
+  shared/safe-fetch.mjs:12 -> node:string_decoder

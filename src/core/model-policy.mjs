@@ -11,7 +11,7 @@
  *   · buildDshModelsResponse —— 依赖那层缓存的降级语义；
  *   · catalogErrorMessage —— 依赖 redactSensitiveText 的凭据脱敏。
  * 因此本模块没有 fs / 网络 / 计时器 / 全局可变状态，可以离线直接测；
- * 也正因为如此，这里不允许偷偷改语义：函数体与桥接中的原实现逐行一致。
+ * 新旧协议由调用方显式区分；菜单展示和保存校验必须读取同一份能力。
  *
  * 边界纪律：
  *   · 目录校验是 fail closed 的调用方责任：本模块只回答「未知 provider/model /
@@ -33,9 +33,8 @@ export const CONV_KEY_RE = /^(private|group):[1-9][0-9]*$/;
 export const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 
 /**
- * DeepSeek provider 明确支持的取值（见 dsh-llm-deepseek：其它值会抛 UNSUPPORTED_REASONING_EFFORT）。
- * 'off' 虽然合法（关闭思考），但 QQ 聊天助手依赖思考，控制台不提供该档。
- * 顺序与取值都不许改：这是旧调用的兼容档位表，不新增档位。
+ * 仅在已确认是旧协议、且目标模型完全没有 reasoning 字段时兼容这三档。
+ * 不限制新目录的合法档位，显式 off 也不是「未设置」。
  */
 export const REASONING_EFFORT_OPTIONS = ['low', 'high', 'max'];
 
@@ -64,12 +63,12 @@ export function requireNonEmptyString(value, label) {
  *   · provider/model/effort 的 id 必须是非空字符串，否则该项丢弃（无法定位，显示了也选不了）；
  *   · name 缺失时显示 id（schema 里 name 必有，这里只是防老版本/异常目录）；
  *   · effort.description 缺失用空串，defaultEffort 缺失用 null（= 让 TUI 留空/跟随）；
- *   · 模型没有 reasoning（或 efforts 为空）时仍回 `{efforts:[], defaultEffort:null}`，
+ *   · 除旧协议缺字段外，模型没有 reasoning（或 efforts 为空）时仍回 `{efforts:[], defaultEffort:null}`，
  *     让 TUI 能明确显示「该模型不支持思考强度」，而不是把模型整个丢掉；
  *   · 一个模型都没有的 provider 不返回（没有任何可选内容），但其余 provider 照常保留。
  * 纯读取：不修改 catalog 的任何层级。
  */
-export function modelCatalogProviders(catalog) {
+export function modelCatalogProviders(catalog, { legacy = false } = {}) {
   const groups = Array.isArray(catalog?.groups) ? catalog.groups : [];
   const providers = [];
   for (const group of groups) {
@@ -83,9 +82,12 @@ export function modelCatalogProviders(catalog) {
         ? entry.reasoning
         : null;
       const efforts = [];
-      for (const effort of Array.isArray(reasoning?.efforts) ? reasoning.efforts : []) {
+      const declared = legacy && !Object.hasOwn(entry, 'reasoning')
+        ? REASONING_EFFORT_OPTIONS.map((id) => ({ id }))
+        : (Array.isArray(reasoning?.efforts) ? reasoning.efforts : []);
+      for (const effort of declared) {
         const effortId = typeof effort?.id === 'string' ? effort.id : '';
-        if (!effortId.trim()) continue;
+        if (!effortId.trim() || effortId !== effortId.trim()) continue;
         efforts.push({
           id: effortId,
           name: typeof effort.name === 'string' && effort.name.trim() ? effort.name : effortId,
@@ -97,9 +99,7 @@ export function modelCatalogProviders(catalog) {
         name: typeof entry.name === 'string' && entry.name.trim() ? entry.name : modelId,
         reasoning: {
           efforts,
-          defaultEffort: typeof reasoning?.defaultEffort === 'string' && reasoning.defaultEffort.trim()
-            ? reasoning.defaultEffort
-            : null
+          defaultEffort: efforts.find(({ id }) => id === reasoning?.defaultEffort)?.id ?? null
         }
       });
     }
@@ -154,47 +154,29 @@ export function overrideTableOf(source) {
 }
 
 /**
- * A① 修订（t5）：档位是否被**目标模型**真实声明。
- *
- * 与 TUI 的协议 v1 一致：
- *   · 目录里该模型声明了 efforts ⇒ 只接受其中 id（大小写不敏感；回写目录里的规范写法）；
- *   · 该模型完全没有 reasoning 元数据（旧 DSH / 旧目录）⇒ 只兼容内置 low/high/max，
- *     保证旧调用与旧 38 例不变；
- *   · 明确声明了 reasoning（哪怕 efforts:[]）⇒ 不支持任何字符串档位（TUI 应发 null 清空）。
- * 返回 { ok:true, value }（value 是落盘/下发用的规范 id）或 { ok:false, reason }。
- * 纯函数：只读 catalog，不做任何写入，也不回退到「猜一个」。
+ * 按 provider + model 的目录 ID 验证，不能按显示名、另一供应商的能力或固定交集猜测。
+ * 兼容大小写输入时返回目录中的规范值。明确无档位（含 reasoning:null）只能清空。
  */
-export function resolveEffortForModel(catalog, provider, model, raw) {
-  const groups = Array.isArray(catalog?.groups) ? catalog.groups : [];
-  const group = groups.find((g) => String(g?.id ?? '') === provider);
+export function resolveEffortForModel(catalog, provider, model, raw, { legacy = false } = {}) {
+  const groups = modelCatalogProviders(catalog, { legacy });
+  const group = groups.find((g) => g.id === provider);
   if (!group) {
-    const known = groups.map((g) => g?.id).filter(Boolean).join(' / ');
+    const known = groups.map((g) => g.id).join(' / ');
     return { ok: false, reason: `未知 provider「${provider}」：DSH 模型目录里只有 ${known || '(空)'}` };
   }
-  const models = Array.isArray(group.models) ? group.models : [];
-  const entry = models.find((m) => String(m?.id ?? '') === model);
+  const entry = group.models.find((m) => m.id === model);
   if (!entry) {
-    const known = models.map((m) => m?.id).filter(Boolean).join(' / ');
+    const known = group.models.map((m) => m.id).join(' / ');
     return { ok: false, reason: `未知 model「${model}」：${provider} 下只有 ${known || '(空)'}` };
   }
-  const hasReasoning = Boolean(entry.reasoning) && typeof entry.reasoning === 'object' && !Array.isArray(entry.reasoning);
-  const declared = (hasReasoning && Array.isArray(entry.reasoning.efforts) ? entry.reasoning.efforts : [])
-    .map((e) => (typeof e?.id === 'string' ? e.id : ''))
-    .filter(Boolean);
-  const wanted = String(raw ?? '').trim();
-  if (declared.length) {
-    const hit = declared.find((id) => id.toLowerCase() === wanted.toLowerCase());
-    if (!hit) {
-      return { ok: false, reason: `思考强度「${wanted}」不在 ${provider}/${model} 声明的档位里（${declared.join(' / ')}）` };
-    }
-    return { ok: true, value: hit };
+  const declared = entry.reasoning.efforts.map(({ id }) => id);
+  const wanted = typeof raw === 'string' ? raw.trim() : '';
+  if (!declared.length) {
+    return { ok: false, reason: `${provider}/${model} 未声明可用思考档位，无法设置「${wanted}」` };
   }
-  if (hasReasoning) {
-    return { ok: false, reason: `${provider}/${model} 在目录里声明为不支持思考强度，无法设置「${wanted}」` };
+  const hit = declared.find((id) => id.toLowerCase() === wanted.toLowerCase());
+  if (!hit) {
+    return { ok: false, reason: `思考强度「${wanted}」不在 ${provider}/${model} 声明的档位里（${declared.join(' / ')}）` };
   }
-  const legacy = REASONING_EFFORT_OPTIONS.find((id) => id === wanted.toLowerCase());
-  if (!legacy) {
-    return { ok: false, reason: `目录没有声明 ${provider}/${model} 的思考档位，无法确认「${wanted}」是否合法（只兼容 ${REASONING_EFFORT_OPTIONS.join(' / ')}）` };
-  }
-  return { ok: true, value: legacy };
+  return { ok: true, value: hit };
 }

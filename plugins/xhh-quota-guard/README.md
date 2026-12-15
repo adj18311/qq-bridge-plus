@@ -1,12 +1,12 @@
 # xhh-quota-guard（路线 B 授权门禁插件骨架）
 
-> **状态：仓库副本未安装；本机 desktop profile 已配置旧副本（未验证安全）。**
-> 本目录是可离线测试的插件源码，**不是**当前机器实际加载的版本：仓库副本没有被复制为正式安装版。
-> 但已检测到本机 `C:\Users\user\.dsh\profiles\desktop\cordis.patch.yml:200-206`（resolved
-> `cordis.yml:1815-1822`）引用旧安装副本 `C:\Users\user\.dsh\plugins\xhh-quota-guard\index.mjs`
+> **源码和安装状态应分别核对。** 以下记录来自旧测试环境，不代表用户当前的 desktop profile。
+> 旧环境曾使用单独的安装副本，位置示例如下：
+> `<DSH_HOME>/profiles/desktop/cordis.patch.yml` 所引用的
+> `<DSH_HOME>/plugins/xhh-quota-guard/index.mjs`（请替换为真实的宿主根目录）
 > （305 行，mtime 2026-10-26 08:12，`enabled:true`）。旧副本是 task-108 之前的代码：配置失效时
 > **零注册**，不具备本文描述的 fallback fail-closed。当前 DSH 进程是否已加载旧副本未能证实；
-> **下一次 reload/restart 必然加载旧代码**。替换该安装副本并做真机验证属于独立安装任务，
+> 当时的 profile 如未更新，会在重载后继续指向旧代码。替换安装副本并验证属于独立安装任务，
 > **本次未执行，需用户明确批准**；在替换并验证前，不得对外宣称 fail-closed 已部署生效。
 > 安装步骤写在文末，仅供参考，**当前没有执行**。
 >
@@ -71,7 +71,7 @@ abort=释放/回滚；complete 只接受 started。插件只认 `decision`/`tick
 
 ## DSH 钩子契约取证（安装版 0.2.1-rc.2）
 
-`D:\DSH Desktop\resources\app.asar` 不是目录，取证时用只读临时脚本解析其 header 并提取源码到
+`<DSH 安装目录>/resources/app.asar` 不是目录，早期取证用只读临时脚本解析其 header 并提取源码到
 `%TEMP%\dsh-asar-取证`（未修改 DSH、未安装、未重启）。以下行号对应该提取副本：
 
 | 证据 | 位置 | 结论 |
@@ -159,7 +159,7 @@ abort=释放/回滚；complete 只接受 started。插件只认 `decision`/`tick
 
 ### 帖子图片适配器的分发边界
 
-仓库版本还包含帖子详情图片适配器。若后续经过授权部署，`index.mjs`、`decision.mjs`、`post-image-urls.mjs`、`image-content.mjs`、`image-admission.mjs`、`safe-fetch.mjs` 必须作为同一版本完整分发；只替换入口文件会因静态 import 缺文件而导致整个插件无法加载，插件内 fallback 也不会注册。升级前应校验全部文件并保留可恢复的旧版本，不能在活动 Host 上逐个覆盖后假设门禁仍在。`safe-fetch.mjs` 与仓库 `src/safe-fetch.js` 由离线测试验证逐字节相同。此说明不构成部署授权或上线验证。
+仓库版本还包含帖子详情图片适配器。若后续经过授权部署，`index.mjs`、`decision.mjs`、`post-image-urls.mjs`、`image-content.mjs`、`image-admission.mjs`、`safe-fetch.mjs` 必须作为同一版本完整分发；只替换入口文件会因静态 import 缺文件而导致整个插件无法加载，插件内 fallback 也不会注册。升级前应校验全部文件并保留可恢复的旧版本，不能在活动 Host 上逐个覆盖后假设门禁仍在。`safe-fetch.mjs` 与仓库 `shared/safe-fetch.mjs` 由离线测试验证逐字节相同。此说明不构成部署授权或上线验证。
 
 图片仅从授权成功的帖子详情提取；不携带平台凭据，不跟随重定向。具体上限：**单图 4 MiB、单次合计 8 MiB、最多 10 张、总耗时 20 秒**；合计 8 MiB 是离线保守取舍（原图经 base64 后约 ×1.33 进工具结果，25 MiB 会让单次结果接近 33 MiB），**并不等于已证实的 DSH/模型上限**，真实联调仍需单独验证。未取到的图片会**逐条**说明原因（白名单/重复/数量上限/单张超限/剩余总预算不足/超时/取消/内容不是可识别的图片结构/下载失败），超时与外部取消分别标注、不会混写；失败保留原文并提示。输入地址过多时另有「因输入上限未处理」的汇总说明。可用原图地址沿用现有 `qq_send_image` 权限边界，是否实际能显示仍取决于运行中的模型、宿主和图床。图片检查仅为文件结构检查，并非完整解码；损坏的图像仍可能被模型服务拒绝。取消会阻止 DNS 完成后继续发起 HTTP，并销毁进行中的 HTTP 请求，但已交给系统的 DNS 查询本身可能继续至结束或超时。
 

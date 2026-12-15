@@ -1,0 +1,27 @@
+{
+  "id": "tieba",
+  "displayName": "贴吧",
+  "requires": [],
+  "requiresBase": [
+    "http",
+    "session-auth",
+    "tieba"
+  ],
+  "optional": [],
+  "mcpServer": "snowluma",
+  "mcpTools": [
+    "qq_tieba_list",
+    "qq_tieba_read"
+  ],
+  "promptHeadings": [
+    "【贴吧：访问与安全规则】"
+  ],
+  "promptFragments": [
+    {
+      "path": "prompt/qq-chat-v2.yml",
+      "presets": [
+        "qq-chat-v2"
+      ]
+    }
+  ]
+}

@@ -144,3 +144,7 @@ test-out-t3.txt
 /HANDOFF-*.md
 # 误产生的重定向文件（1.8 MB 的 bridge.js 副本，17735 行，与本项目无关）
 /.txt
+
+# Per-install module settings and diary data, for both layouts
+**/config/modules.jsonc
+**/Fish Diary/

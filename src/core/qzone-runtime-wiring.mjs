@@ -63,7 +63,7 @@ import { dispatchNotice } from './qzone-notice-runtime.mjs';
 import { createQzoneOwnerNoticeSender } from './qzone-owner-notice-adapter.mjs';
 import { appendOfflineAudit } from './qzone-audit-offline.mjs';
 import { createQzoneTrustedBindingGate } from './qzone-trusted-binding.mjs';
-import { createQzoneLiveFriendRead } from './qzone-live-friend-read.mjs';
+import { createQzoneLiveFriendRead, commitReplyEvidenceCandidate } from './qzone-live-friend-read.mjs';
 import { createQzoneLiveFriendProof } from './qzone-live-friend-proof.mjs';
 import { createQzoneBoundReadTransport } from './qzone-bound-read-transport.mjs';
 import { validateQzoneMcpInput } from './qzone-mcp-contract.mjs';
@@ -220,6 +220,11 @@ function normalizeTarget(input) {
 
 export function createQzoneRuntime(options = {}) {
   if (options === null || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('invalid runtime options');
+  const readCheck = Object.getOwnPropertyDescriptor(options, 'verifyReadConnection');
+  if ((readCheck && typeof readCheck.value !== 'function') || (!readCheck && 'verifyReadConnection' in options)) {
+    throw new TypeError('invalid read connection verifier');
+  }
+  const verifyReadConnection = readCheck?.value;
   const operationDescriptor = Object.getOwnPropertyDescriptor(options, 'operationAuthorization');
   if ((operationDescriptor && !Object.hasOwn(operationDescriptor, 'value')) ||
       (!operationDescriptor && 'operationAuthorization' in options)) throw new TypeError('invalid operation authorization dependencies');
@@ -448,7 +453,18 @@ export function createQzoneRuntime(options = {}) {
       clock: now,
       authorizeBinding: authorization ? binding => authorization.check() ? authorizeBinding(binding) : null : authorizeBinding,
       isStillAuthorized: authorization ? binding => authorization.check() && sourceStillAuthorized(binding) : sourceStillAuthorized,
-      verifyFriendship: friendVerifier.verify,
+      // The reader requests this proof before reserving and again before returning
+      // content. Recheck after the asynchronous account checks, while a failed
+      // post-I/O proof can still settle as unknown and suppress reply evidence.
+      verifyFriendship: !verifyReadConnection ? friendVerifier.verify : async proof => {
+        const receipt = await friendVerifier.verify(proof);
+        if (!receipt) return null;
+        try {
+          return (await verifyReadConnection()) === true ? receipt : null;
+        } catch {
+          return null;
+        }
+      },
       transport: boundTransport,
       ...(exceptionReads === undefined ? {} : { exceptionReads: Object.freeze({
         ...exceptionReads,
@@ -588,6 +604,10 @@ export function createQzoneRuntime(options = {}) {
       // 2. input validation and single-use callId
       if (!validateQzoneMcpInput(action, input)) return denied('invalid-input', 'other');
       const commentPostId = action === 'read_comments' ? Object.getOwnPropertyDescriptor(input, 'tid')?.value : null;
+      // Optional: naming one comment turns the read into the reply-evidence path (it returns
+      // that single comment and records evidence for it). Absent keeps the plain page read.
+      const readCommentId = action === 'read_comments'
+        ? (Object.getOwnPropertyDescriptor(input, 'comment_id')?.value ?? null) : null;
       // t30: the page window travels as a plain pair, read from the SAME `input` the contract
       // above already validated. Absent fields are OMITTED (not set to undefined) so the reader
       // applies its own default — that is what keeps an existing caller's request byte-identical.
@@ -852,7 +872,7 @@ export function createQzoneRuntime(options = {}) {
           // the previous hard-coded `pos: 0, num: 20` exactly, which is why existing callers and
           // tests need no change.
           result = action === 'read_comments'
-            ? await activeReader.readComments(binding, commentPostId, pageWindow)
+            ? await activeReader.readComments(binding, commentPostId, pageWindow, readCommentId)
             : await activeReader.read(binding, pageWindow);
         } catch {
           audit(attemptKey, action, auditTarget, 'unknown', 'other');
@@ -900,6 +920,18 @@ export function createQzoneRuntime(options = {}) {
             return action === 'read_comments' ? { ok: true, outcome: 'unknown', comments: [] } : { ok: true, outcome: 'unknown', posts: [] };
           }
           if (!audit(attemptKey, action, auditTarget, 'success', '')) return { ok: false, error: 'audit-failed' };
+          // ── EVIDENCE COMMIT: LAST, AFTER BOTH CHECKS (codex ruling, 2026-11-26) ─────────────
+          // The reader hands back a CANDIDATE instead of writing the row itself. That ordering is
+          // the whole point: the ticket verification above and the success audit just above must
+          // both pass first, so a caller who sees `unknown` or `audit-failed` cannot also leave a
+          // durable reply credential behind.
+          //
+          // Deliberately NOT surfaced to the model: the result object below still carries only
+          // `parent`/`comments`. A commit failure does NOT downgrade the read (a missing row can
+          // only ever REFUSE a later reply), so the failure is swallowed here and the read stands.
+          if (result.evidenceCandidate) {
+            try { commitReplyEvidenceCandidate(store, result.evidenceCandidate); } catch { /* fail closed */ }
+          }
           // Only `posts`. An earlier revision forwarded a `page` object carrying the pre-filter row
           // count and the upstream total; that let a caller subtract `posts.length` and learn how many
           // rows were hidden, so it was removed (see the reader's "WHY NO COUNT IS RETURNED" header).

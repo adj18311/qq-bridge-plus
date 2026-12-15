@@ -1,0 +1,169 @@
+<!-- XiaoHeiHe module console: the visible page and its styles share one root. -->
+<section id="section-xiaoheihe" data-page="xiaoheihe" class="card span-all">
+<style>
+#columnDegradePanel { margin-top:18px; padding-top:14px; border-top:1px solid var(--card-border) }
+#columnDegradeHead { display:flex; flex-wrap:wrap; align-items:baseline; gap:10px }
+#columnDegradeHead .meta { margin-top:0 }
+#columnDegradeLevel { font-size:20px; font-weight:600; letter-spacing:-.4px; color:var(--muted) }
+#columnDegradeLevel.is-normal { color:var(--ok) }
+#columnDegradeLevel.is-read-only { color:var(--warn-fg-strong) }
+#columnDegradeLevel.is-paused { color:var(--err) }
+#columnDegradeGrid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px 16px; margin-top:12px }
+#columnDegradeGrid > div { min-width:0 }
+#columnDegradeGrid span { display:block; font-size:12px; color:var(--label) }
+#columnDegradeGrid strong { display:block; font-size:14px; font-weight:600; color:var(--text-strong); word-break:break-word }
+#columnDegradeConditions { display:flex; flex-direction:column; gap:6px; margin-top:6px }
+.column-degrade-cond { display:flex; gap:8px; font-size:13px; line-height:1.65; color:var(--muted) }
+.column-degrade-cond b { flex:0 0 auto; font-weight:600 }
+.column-degrade-cond.pass b { color:var(--ok) }
+.column-degrade-cond.fail b { color:var(--err) }
+.column-degrade-cond span { min-width:0; word-break:break-word }
+@media(max-width:820px) { #columnDegradeGrid { grid-template-columns:repeat(2,minmax(0,1fr)) } }
+</style>
+  <h2>小黑盒专栏</h2>
+  <div class="meta">进入小黑盒专栏需要独立于控制台令牌的专栏密码：它是敏感权限，用来阻止智能体自行修改敏感设置。</div>
+  <div class="meta" id="columnAgentPausedNote">正在读取暂停状态…</div>
+  <div id="columnUnset" hidden>
+    <div class="err">属于敏感权限，请设置密码</div>
+    <div class="row" style="margin-top:10px">
+      <label style="flex:0 0 120px">设置密码</label>
+      <input type="password" id="columnSetPassword" placeholder="至少 10 个字符" autocomplete="current-password" style="flex:1">
+    </div>
+    <div class="row">
+      <label style="flex:0 0 120px">确认密码</label>
+      <input type="password" id="columnSetConfirm" placeholder="再次输入密码" autocomplete="current-password" style="flex:1">
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="columnSetSubmit" class="small">设置</button>
+      <span class="meta" id="columnSetMsg"></span>
+    </div>
+    <div class="meta" id="columnSetPausedTip" hidden>设置密码前请先暂停：到「二代仿真」页点击「暂停二代 AI」。</div>
+  </div>
+  <div id="columnVerify" hidden>
+    <div class="err">属于敏感权限，请验证密码</div>
+    <div class="row" style="margin-top:10px">
+      <label style="flex:0 0 120px">专栏密码</label>
+      <input type="password" id="columnVerifyPassword" placeholder="输入专栏密码" autocomplete="current-password" style="flex:1">
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="columnVerifySubmit" class="small">验证</button>
+      <button id="columnForgotOpen" class="small">忘记密码</button>
+      <span class="meta" id="columnVerifyMsg"></span>
+    </div>
+    <div class="meta" id="columnLockedTip" hidden>密码已锁定，剩余 <b id="columnLockedSeconds">0</b> 秒后可重试。</div>
+    <div class="err" id="columnUntrustedWarn" hidden>密码状态不可信（本地密码文件已损坏或无法解析）。请直接使用下面的「忘记密码」重新设置。</div>
+  </div>
+  <div id="columnForgot" hidden>
+    <div class="err" id="columnForgotWarn">重置密码前，请到「二代仿真」页点击「暂停二代 AI」，再重新设置密码</div>
+    <div class="row" style="margin-top:8px">
+      <label style="flex:0 0 120px">新密码</label>
+      <input type="password" id="columnResetPassword" placeholder="至少 10 个字符" autocomplete="current-password" style="flex:1">
+    </div>
+    <div class="row">
+      <label style="flex:0 0 120px">确认新密码</label>
+      <input type="password" id="columnResetConfirm" placeholder="再次输入新密码" autocomplete="current-password" style="flex:1">
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="columnResetSubmit" class="small">重设</button>
+      <span class="meta" id="columnResetMsg"></span>
+    </div>
+    <div class="meta" id="columnResetPausedTip" hidden>请先到「二代仿真」页点击「暂停二代 AI」</div>
+  </div>
+  <div id="columnVerified" hidden>
+    <div class="ok" id="columnVerifiedTip">已通过验证（剩余 15 分钟）</div>
+    <div class="row" style="margin-top:8px">
+      <button id="columnLogout" class="small">保存并退出</button>
+      <span class="meta" id="columnLogoutMsg"></span>
+    </div>
+    <div class="meta">配置面板已接入本页下方；降级状态与受控恢复在「降级与受控恢复」区块。</div>
+  </div>
+  <div class="meta" id="columnDegradeHint" hidden>验证专栏密码后，这里会显示小黑盒降级级别、恢复前置条件与两个受控操作。</div>
+  <div id="columnDegradePanel" hidden>
+    <h3>降级与受控恢复</h3>
+    <div class="meta">只读数据来自 <code>GET /api/degrade/status</code>（专栏会话门禁）。进入本页拉取一次，之后每 5 秒轮询；离开本页或页面切到后台即停表。三个恢复前置条件全部由服务端现算，页面只显示、不参与判定。</div>
+    <div id="columnDegradeHead">
+      <strong id="columnDegradeLevel">—</strong>
+      <span class="meta" id="columnDegradeUpdated">读取中…</span>
+    </div>
+    <div id="columnDegradeGrid">
+      <div><span>触发原因</span><strong id="columnDegradeTrigger">—</strong></div>
+      <div><span>进入降级时间</span><strong id="columnDegradeSince">—</strong></div>
+      <div><span>降级通知</span><strong id="columnDegradeNotify">—</strong></div>
+      <div><span>身份模式</span><strong id="columnDegradeIdentity">—</strong></div>
+    </div>
+    <div class="err" id="columnDegradeGuardWarn" hidden></div>
+    <div class="meta" id="columnDegradeConditionsTitle">恢复前置条件（✓ 满足 / ✗ 未满足）</div>
+    <div id="columnDegradeConditions"></div>
+    <div class="row" style="margin-top:12px">
+      <button id="columnDegradeResend" class="small">重发降级通知</button>
+      <button id="columnDegradeRecover" class="small">受控恢复</button>
+      <span id="columnDegradeMsg"></span>
+    </div>
+    <div class="meta" id="columnDegradeRecoverBlocked" hidden></div>
+  </div>
+  <div id="columnGuardPanel" hidden style="margin-top:18px;padding-top:14px;border-top:1px solid var(--card-border)">
+    <h3>身份守卫</h3>
+    <div class="meta">身份守卫与上面的「降级级别」是两套独立机制：守卫把小黑盒<strong>全部</strong>操作按停（返回 <code>identity-guard-all-paused</code>）时，只能用这里的按钮解除；上面的「受控恢复」只处理降级层，对守卫无效。三个前置条件（身份可判定 / QQ 通信 / 补报回执）全部由服务端现算，本页只显示与提交。</div>
+    <div id="columnGuardHead">
+      <strong id="columnGuardState">—</strong>
+      <span class="meta" id="columnGuardUpdated">未读取</span>
+    </div>
+    <div id="columnGuardGrid">
+      <div><span>异常编号</span><strong id="columnGuardAnomaly">—</strong></div>
+      <div><span>起始时间</span><strong id="columnGuardSince">—</strong></div>
+      <div><span>补报回执</span><strong id="columnGuardNotify">—</strong></div>
+      <div><span>身份可判定</span><strong id="columnGuardIdentity">—</strong></div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button id="columnGuardRecover" class="small">解除身份守卫</button>
+      <span id="columnGuardMsg"></span>
+    </div>
+    <div class="err" id="columnGuardFailed" hidden></div>
+  </div>
+  <div class="meta" id="columnSettingsHint" hidden>验证专栏密码后可编辑配置；保存后立即生效（服务端判定，不依赖提示词）。</div>
+  <div id="columnSettingsPanel" hidden>
+    <h3>能力开关（对所有来源生效）</h3>
+    <div class="meta">这些开关由服务端判定：关掉「浏览」后，连 <code>search_content</code> 在内的读工具也会被拒；「只读模式」打开时只允许浏览/搜索，禁止发帖、评论、回复。登录类工具不在此列（它们不改内容，只改本机登录态）。</div>
+    <div id="columnSettingsCaps" class="row" style="flex-wrap:wrap;gap:16px"></div>
+    <div class="row" style="margin-top:6px">
+      <label><input type="checkbox" id="columnReadOnly"> 只读模式（禁止一切写操作）</label>
+    </div>
+    <h3>后台巡逻</h3>
+    <div class="row">
+      <label><input type="checkbox" id="columnPatrolEnabled"> 允许后台巡逻</label>
+    </div>
+    <div class="row">
+      <label style="flex:0 0 auto">巡逻时段</label>
+      <input type="time" id="columnPatrolStart" style="width:120px">
+      <span class="meta">至</span>
+      <input type="time" id="columnPatrolEnd" style="width:120px">
+      <span class="meta">默认 07:00–23:00；起止相同表示全天；支持跨午夜（如 22:00–06:00）。</span>
+    </div>
+    <h3>每日额度（自主操作上限）</h3>
+    <div class="row" style="gap:18px;flex-wrap:wrap">
+      <label>浏览 <input type="number" min="0" max="99" id="columnQuotaBrowse" style="width:80px"></label>
+      <label>发帖 <input type="number" min="0" max="99" id="columnQuotaPost" style="width:80px"></label>
+      <label>评论 <input type="number" min="0" max="99" id="columnQuotaComment" style="width:80px"></label>
+    </div>
+    <div class="meta">0 表示禁止该类自主操作；调低上限不会清零已用次数；北京时间每天 00:00 重置。当前上限由服务端下发给额度账本（不是页面自报）。</div>
+    <div class="meta" id="columnQuotaLive">已用/上限：读取中…</div>
+    <h3>保存时额外执行</h3>
+    <div class="meta">勾选后按固定顺序执行：保存配置 → 下发额度 → 重置额度 → 恢复。一步失败立即停止，不回滚，已完成的步骤会逐步列出。</div>
+    <div id="columnSettingsActions" class="row" style="flex-wrap:wrap;gap:16px"></div>
+    <div class="row" style="margin-top:10px">
+      <button id="columnSettingsReload" class="small">放弃修改并重新读取</button>
+      <span id="columnSaveMsg"></span>
+    </div>
+    <div id="columnSaveSteps" hidden></div>
+    <h3>审计（当日）</h3>
+    <div class="row">
+      <button id="columnAuditRefresh" class="small">刷新审计</button>
+      <span class="meta" id="columnAuditMsg">未读取</span>
+    </div>
+    <div id="columnAuditTable" class="meta">—</div>
+    <div class="err" style="margin-top:12px">密码是为了不让智能体自行修改</div>
+  </div>
+  <div class="meta" id="columnDraftNote">上方配置有未保存的修改：离开本页或关闭标签页会先询问。</div>
+  <div class="err" style="margin-top:12px">密码是为了不让智能体自行修改</div>
+  <div class="meta">此密码不防本机同用户代码读取本地文件，也不替代真实写入授权。</div>
+</section>

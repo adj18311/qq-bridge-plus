@@ -1,0 +1,1 @@
+export * from '../../shared/qq-model-view.mjs';

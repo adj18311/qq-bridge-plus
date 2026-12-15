@@ -124,7 +124,7 @@ export function receiptOutcomeFor(event) {
 //
 // 为什么允许负数（2026-11-02 实测纠正）：
 // 真实 SnowLuma/QQ 的 send_private_msg 会返回**负的** message_id。本机 state/social-v2.json 里
-// isSelf=true 且带 messageId 的条目全部是负数（如 -1529327303、-325256368），它们来自
+// isSelf=true 且带 messageId 的条目全部是负数（示例 -1、-2），它们来自
 // 发送接口的 body.data.message_id —— 即「消息确实发出去了、QQ 确实给了回执」。本仓库另有 5 处
 // 代码写着「消息 id 可能为负数」（replyToMessageId 校验用 /^-?[1-9]\d*$/）可作旁证。
 //

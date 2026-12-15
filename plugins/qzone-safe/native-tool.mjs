@@ -1,6 +1,10 @@
 import { getQzoneDshSessionContext } from './session-context.mjs';
 import { QZONE_MCP_TOOLS, validateQzoneMcpInput } from '../../src/core/qzone-mcp-contract.mjs';
 
+import { readFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 const ACTIONS = Object.freeze(Object.keys(QZONE_MCP_TOOLS));
 
 function isPlainObject(value) {
@@ -155,13 +159,20 @@ const TOOL_DESCRIPTIONS = Object.freeze({
   read_comments: '读某条说说下面的评论区（含楼中楼回复）。需要 tid（先说说的 id）与 target_uin（说说作者的 QQ）。'
     + '返回 parent（作者与帖子 id）与 comments 数组（id/author/time/content）。'
     + '【范围】只返回最近 7 天内的评论；更早的评论不会返回。'
-    + '【前提】目标必须是好友。想读评论请先用 qzone_read_posts 拿到 tid。',
+    + '【前提】目标必须是好友。想读评论请先用 qzone_read_posts 拿到 tid。'
+    + '【想回复某条评论】必须带上可选的 comment_id，只读那一条。带上它才会记下这条评论的回复凭据，'
+    + 'qzone_reply 才能用；不带 comment_id 是普通翻页，读了也回不了（会报 missing_comment_evidence）。'
+    + '凭据默认 10 分钟内有效，读得越久越可能过期。'
+    + '注意：凭据不是一次性的，同一份凭据可能支持多次回复；但每次回复仍要单独审批，'
+    + '共用 3 分钟间隔和每日额度，也不保证凭据一直可用（容量淘汰或过期后要重新读）。',
   publish: '发一条新说说。content 是正文，ugc_right 是可见范围（1=公开，其余见 schema）。'
     + '【限额】每 2 小时最多一条、每天最多 3 条；超额会被拒绝，不要立即重试。',
   comment: '在某条说说下发表评论。需要 tid、target_uin（说说作者）与 content。'
     + '【限额】每 3 分钟最多一条、每天最多 25 条。',
   reply: '回复某条已有评论。需要 tid、target_uin、comment_id、comment_uin 与 content。'
-    + '【前提】只能回复你在最近 7 天内真正读过的那条评论。',
+    + '【前提】只能回复你在最近 7 天内真正读过的那条评论，而且读的时候必须带上 comment_id，'
+    + '否则没有凭据，会被拒（missing_comment_evidence）。凭据默认 10 分钟内有效。'
+    + '想让评论显示为「回复某人」，再加 reply_uin 与 reply_name（两个必须同时给）。',
   like: '给某条说说点赞。需要 tid 与 target_uin。【限额】同一帖子只计一次，每天最多 30 次。',
 });
 
@@ -230,11 +241,9 @@ export async function applyQzoneNativeTools(ctx, { dispatch, defineTool, diagnos
   }
   let factory = defineTool;
   if (factory === undefined) {
-    try {
-      ({ defineTool: factory } = await import('@deepseek-ai/dsh-tools'));
-    } catch {
-      return { ok: false, error: 'dsh-tools-unavailable' };
-    }
+    const peer = await preflightQzoneTools();
+    if (!peer.ok) return peer;
+    factory = peer.defineTool;
   }
   if (typeof factory !== 'function') return { ok: false, error: 'invalid-tool-factory' };
 
@@ -271,4 +280,45 @@ export async function applyQzoneNativeTools(ctx, { dispatch, defineTool, diagnos
       }
     },
   };
+}
+
+// Keep this check in sync with the two ranges in package.json. The original
+// range admits pre-releases of 0.2.2 only; RC.2 is one exact exception.
+function supportsToolsVersion(version) {
+  if (typeof version !== 'string' || version.length > 256) return false;
+  const parsed = /^0\.(2|3)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
+  if (!parsed) return false;
+  const [, minor, patch, prerelease] = parsed;
+  if (minor === '3') return patch === '0' && prerelease === 'rc.2';
+  if (!Number.isSafeInteger(Number(patch)) || Number(patch) < 2) return false;
+  if (prerelease === undefined) return true;
+  return patch === '2' && !prerelease.split('.').some(id => /^0\d+$/.test(id));
+}
+
+// Resolve here, not from cwd or a guessed DSH installation. The actual ESM
+// entry is authoritative even when the package hides its manifest via exports.
+export async function preflightQzoneTools() {
+  try {
+    const entry = import.meta.resolve('@deepseek-ai/dsh-tools');
+    let dir = dirname(fileURLToPath(entry));
+    let manifest;
+    while (basename(dir) !== 'node_modules' && dir !== dirname(dir)) {
+      try {
+        manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
+        if (manifest.name) break;
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+      }
+      dir = dirname(dir);
+    }
+    if (manifest?.name !== '@deepseek-ai/dsh-tools') return { ok: false, error: 'dsh-tools-unavailable' };
+    const { version } = manifest;
+    if (!supportsToolsVersion(version)) return { ok: false, error: 'dsh-tools-incompatible' };
+    const { defineTool } = await import('@deepseek-ai/dsh-tools');
+    if (typeof defineTool !== 'function') return { ok: false, error: 'invalid-tool-factory' };
+    // Local preflight only. Neither the path nor the factory goes to model-visible status.
+    return { ok: true, version, entry, defineTool };
+  } catch {
+    return { ok: false, error: 'dsh-tools-unavailable' };
+  }
 }

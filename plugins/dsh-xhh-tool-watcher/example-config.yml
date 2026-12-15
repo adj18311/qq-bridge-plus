@@ -12,20 +12,18 @@
 #     - id: xhh-tool-watcher
 #       name: 'file:///C:/Users/<you>/.dsh/plugins/dsh-xhh-tool-watcher/index.mjs'
 #       config:
-#         decisionPath: 'file:///D:/qq-bridge/src/core/xhh-tool-surface-decision.mjs'
 #         statePath: 'C:/Users/<you>/.dsh/state/xhh-tool-surface.json'
 #         intervalMs: 60000
 #         prefix: 'mcp__xiaoheihe__'
 #
 # 说明：
-#   · decisionPath 必须是绝对路径（装到 ~/.dsh/plugins 后相对路径解析不到 2A 模块）；
+#   · 默认加载插件内判定模块；可选 decisionPath 覆盖（相对路径相对于进程 cwd）；
 #   · statePath 不配则状态只存在内存，重启即丢（会重置连续计数与节流）；
 #   · intervalMs 默认 60000，用户要求「每 1 分钟检查一次」，不要调大；
 #   · 通知相关键（notifyUrl / notifySuccessContract / notifyToken / ownerUserId /
 #     notifyTimeoutMs）在阶段 2C 落地前不要填写；即使填了，契约只有 none，
 #     结果恒为 unknown，不会向 QQ 发送任何内容。
 
-decisionPath: 'file:///D:/qq-bridge/src/core/xhh-tool-surface-decision.mjs'
 intervalMs: 60000
 prefix: 'mcp__xiaoheihe__'
 # statePath: 'C:/Users/<you>/.dsh/state/xhh-tool-surface.json'

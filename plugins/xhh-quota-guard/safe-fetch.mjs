@@ -95,6 +95,12 @@ export function isPrivateIp(ip) {
     const embedded = parseEmbeddedIpv4(h);
     if (embedded) return isPrivateIp(embedded);
     if (h.startsWith('2001:db8')) return true;
+    // ⚠️ 边界说明（既有行为，**不是**本次引入）：这里按**字符串前缀**匹配，
+    // `startsWith('2001:2:')` 实际覆盖的是 2001:2::/32 —— 比 RFC 5180 给 benchmark 的 /48
+    // **更宽**（2001:2:1::1 / 2001:2:ffff::1 都会被判内网），属于既有的**过度拦截**：
+    // 方向是更安全那一侧，所以没有当成缺陷。
+    // 若要精确到 /48，需要改成**二进制前缀比较**（先解析成字节再比前 48 位），
+    // 并补测扩写/压缩/大小写/边界/邻接各种写法 —— 那是独立议题，别顺手改。
     if (h.startsWith('2001:2:') || h.startsWith('2001:10:') || h.startsWith('2001:20:')) return true;
     const sixth4 = h.match(/^2002:([0-9a-f]{1,4}):([0-9a-f]{1,4}):/i);
     if (sixth4) {
@@ -109,15 +115,85 @@ export function isPrivateIp(ip) {
   return true;
 }
 
-export async function resolveSafeHost(hostname) {
+/**
+ * 把校验过的地址排成「尝试顺序」。
+ *
+ * 为什么不能只取第一个：DNS 返回顺序是**轮转/不确定**的，而本机常常只有 IPv4 出口。
+ * 同时有 AAAA/A 记录的主机，抢到第一个 AAAA 的那次请求会一路连到超时，其余请求正常，
+ * 于是表现为「部分请求时好时坏」。这里优先 IPv4，并把两个族交替排布：
+ * v4 全部不可用时还能试 v6（v6-only 主机同理）。
+ *
+ * 来源：MIT 期 a56164e（与 web-search 同批引入）。本文件只取这一个纯函数，
+ * 不改 safeFetch 的既有行为。
+ * @param {{address: string, family: number}[]} addresses
+ * @returns {string[]} 地址字符串（已按尝试顺序排列）
+ */
+function orderAddresses(addresses) {
+  const v4 = addresses.filter((item) => Number(item?.family) === 4).map((item) => item.address);
+  const v6 = addresses.filter((item) => Number(item?.family) === 6).map((item) => item.address);
+  const ordered = [];
+  const max = Math.max(v4.length, v6.length);
+  for (let i = 0; i < max; i += 1) {
+    if (v4[i]) ordered.push(v4[i]);
+    if (v6[i]) ordered.push(v6[i]);
+  }
+  return ordered;
+}
+
+/**
+ * 解析主机名并校验**全部**解析结果，返回可尝试的地址列表（IPv4 优先）。
+ *
+ * 与 resolveSafeHost 的差别：那个只要第一个可用地址；这里要整份列表 ——
+ * 发 POST + API key 的调用方需要「一个地址不通就换下一个」的能力（见 web-search.js 的 postJson）。
+ * 校验口径完全相同：**全部**解析结果都必须是公网地址，任何一个落在内网就整单拒绝。
+ *
+ * 198.18.0.0/15 的专门文案：那是 Clash/mihomo 的 fake-ip 默认段，
+ * 开了 TUN 模式后**任何**域名都会「解析」到这个段。不给出这句提示的话，
+ * 排查者只会看到「域名解析到内网/本机地址，已阻止」而完全不知道自己开了代理。
+ *
+ * ── opts.allowFakeIp：显式授权放行 198.18.0.0/15（2026-11-28 用户裁定，方案 A）──
+ *
+ * 背景（实测，不是推演）：开了 Clash Verge 的 TUN/fake-ip 后，DNS 会把**任何**域名
+ * 解析到 198.18.x.x。此时：
+ *   · 域名请求的实际 socket 可能是 127.0.0.1:<mixed-port>（也可能真的是 198.18.x.x，取决于 TUN），
+ *     所以 **socket.remoteAddress 不能作为判据** —— 这正是本方案放弃自动检测的原因；
+ *   · 直连 198.18.0.45:443 在 TUN 下也是通的（被劫持到同一处）；
+ *   · 该域名 HTTP 返回 200：网络完全通畅，纯粹是本模块在 DNS 阶段就拒了。
+ * 结果就是 web_fetch 对所有站点不可用。于是改为**显式配置授权**（默认关闭）。
+ *
+ * ── 这个开关**保证了什么、没保证什么**（2026-11-28 修订，原注释里两条论证已被推翻）──
+ *
+ * 它**只是本机地址校验层的一个显式例外**：放行「本机解析结果是 198.18/15 的域名」，
+ * 让请求能发出去。它**不保证最终连接的远端是安全的** ——
+ * TUN / 代理可能依据 fake-IP 映射、原域名或自己的规则**再次解析并转发到内网**，
+ * 这一层**不在本模块的覆盖范围**。换句话说：打开它等于**信任本机代理的映射与转发行为**。
+ *
+ * ⚠️ 两条曾经写在这里、但**已被推翻**的论证（留档，免得下次又有人写回去）：
+ *   ✗ 曾经把 198.18/15 说成「基准测试保留段，所以不可路由」——
+ *     「保留给基准测试」不等于「在本机或所有网络绝不路由」；
+ *   ✗ 曾经说「hostname 钉成 IP + SNI 用域名 ⇒ 代理层面的风险不存在」——
+ *     钉住 fake IP 只固定了**占位符**，TUN/代理随后可能按 fake-IP 映射、原域名或规则
+ *     再次解析并转发到内网；SNI/Host 绑定**不能证明代理最终目的地址安全**。
+ *
+ * 这个开关**确实**保证的两件事（与上面无关，是另一层）：
+ *   1) 真正的 SSRF 目标是 127/8、10/8、172.16/12、192.168/16、169.254/16（云元数据）、
+ *      fc00::/7、fe80::/10 —— **这些一个都不放**，开关对它们完全无效；
+ *   2) 判定是**逐个地址**做的：域名解析出 [198.18.0.45, 10.0.0.1] 仍然整体拒绝，
+ *      不能因为有一个 fake-ip 占位符就把内网地址一起放过去（那正是 DNS rebinding 的目标）。
+ */
+export async function resolveSafeAddresses(hostname, opts = {}) {
+  // opts.allowFakeIp：显式授权放行 198.18.0.0/15（Clash/mihomo 的 fake-ip 段）。
+  // **只有 `=== true` 才算打开**，其余（缺省/undefined/字符串 'true'/1）一律按关闭处理 ——
+  // 这是「安全开关默认关」的一贯口径：配置写错时应当保持更严的那一侧。
+  const allowFakeIp = opts?.allowFakeIp === true;
   const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (!h) throw new Error('主机名为空');
   if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) {
     throw new Error('禁止访问内网/本机地址');
   }
   if (net.isIP(h)) {
-    if (isPrivateIp(h)) throw new Error('禁止访问内网/本机地址');
-    return h;
+    if (isPrivateIp(h) && !(allowFakeIp && isFakeIpPlaceholder(h))) throw new Error(directIpBlockedMessage(h));
+    return [h];
   }
   let addresses;
   try {
@@ -126,15 +202,133 @@ export async function resolveSafeHost(hostname) {
     throw new Error(`域名解析失败：${error?.message ?? error}`);
   }
   if (!addresses.length) throw new Error('域名没有解析结果');
-  for (const { address } of addresses) {
-    if (isPrivateIp(address)) {
-      throw new Error('域名解析到内网/本机地址，已阻止');
-    }
+  // 放行判定必须**逐个地址**做，且是「全都要放行」才放行：
+  // 域名解析出 [198.18.0.45, 10.0.0.1] 时必须整体拒绝 —— 不能因为有一个 fake-ip 占位符
+  // 就把另一个真实内网地址一起放过去（那正好是 DNS rebinding 想达到的效果）。
+  // 所以这里不是「有一个 fake-ip 就特殊对待」，而是「除了被授权的 fake-ip 段，其余一律照旧拒」。
+  const blocked = addresses
+    .filter(({ address }) => isPrivateIp(address) && !(allowFakeIp && isFakeIpPlaceholder(address)))
+    .map(({ address }) => address);
+  if (blocked.length) {
+    // 文案与直连 IP 路径同源（同一句 fake-ip 提示），避免两处漂移。
+    const fakeIp = blocked.some((address) => isFakeIpPlaceholder(address));
+    throw new Error(`域名解析到内网/本机地址，已阻止（${blocked.join(', ')}）。`
+      + (fakeIp
+        ? '其中包含 fake-ip 占位地址（198.18.0.0/15 或 2001:2::/48）—— Clash / mihomo 等代理的占位段：'
+          + '开启 TUN/fake-ip 模式后，任何域名都会被解析到这些段里。请关闭 fake-ip，'
+          // 措辞要点：说的是「本机解析结果里的内网」—— 代理二次解析出来的内网，本层拦不到，
+          // 写成「真实内网都拒绝」会让人以为打开开关后仍然全安全（那是错的）。
+          + '或在 config.json 设置 webFetch.allowFakeIp: true（仅放行这两个占位段，本机解析结果里的内网仍然拒绝；代理二次解析出去的内网不在本层覆盖范围）。'
+        : ''));
   }
-  return addresses[0].address;
+  const ordered = orderAddresses(addresses);
+  return ordered.length ? ordered : [addresses[0].address];
 }
 
-export async function validateFetchUrl(raw) {
+/** 198.18.0.0/15：Clash / mihomo 的 **IPv4** fake-ip 默认段（不是真实公网地址）。 */
+function isFakeIpRange(ip) {
+  const parts = String(ip || '').split('.').map(Number);
+  return parts.length === 4 && parts[0] === 198 && parts[1] >= 18 && parts[1] <= 19;
+}
+
+// ── A'（t33，用户已批准）：IPv6 fake-ip 占位段 2001:2::/48 ────────────────────────
+//
+// 为什么需要：开了 fake-ip 后，同一个域名会**同时**解析出一条 IPv4 占位（198.18.x.x）
+// 和一条 IPv6 占位。只放 IPv4 那一组时，IPv6 那条仍然被 isPrivateIp 判成内网 ⇒
+// 整个域名被拒 ⇒ web_fetch 依然不可用。（实测 cloud.tencent.com → 2001:2::48）
+//
+// 为什么放 /48 而不是 /32：
+//   实测本机代理分配的全部 IPv6 占位都落在 2001:2::/48（前 3 段固定 2001:0002:0000，
+//   第 4 段起是代理给的序号：::48 / ::15 / ::f / ::13 …）。没有观察到 /48 之外的地址，
+//   所以取「最小必要放行」。把它写成 /32 会无谓扩大安全例外。
+//
+// ⚠️ 必须用**二进制前缀**判断，不能用字符串 startsWith：
+//   现有 isPrivateIp 里的 `h.startsWith('2001:2:')` 实际覆盖 2001:2::/32（既有的过度拦截，
+//   本轮按任务边界不动它）。如果这里照抄那种写法，`2001:2:1::1`（/48 外）就会被一起放行 ——
+//   那正好把 Codex 警告的「顺手放整个 /32」犯一遍。用 net.BlockList 的 addSubnet(…, 48)
+//   能自动处理扩写/压缩/大小写各种写法（有测试逐条钉住）。
+const FAKE_IP_V6_BLOCKLIST = new net.BlockList();
+FAKE_IP_V6_BLOCKLIST.addSubnet('2001:2::', 48, 'ipv6');
+
+/** 2001:2::/48：RFC 5180 的 IPv6 基准测试段，被 fake-ip 代理用作 IPv6 占位。 */
+function isFakeIpRangeV6(ip) {
+  const text = String(ip || '').trim();
+  // 只有真正的 IPv6 才走 BlockList；IPv4 与非法串一律 false（避免误判）。
+  if (net.isIP(text) !== 6) return false;
+  try {
+    return FAKE_IP_V6_BLOCKLIST.check(text, 'ipv6');
+  } catch {
+    return false;
+  }
+}
+
+/** 两个 fake-ip 占位段（IPv4 198.18/15 + IPv6 2001:2::/48）的并集判断。 */
+function isFakeIpPlaceholder(ip) {
+  return isFakeIpRange(ip) || isFakeIpRangeV6(ip);
+}
+
+/**
+ * 「这个地址被拦了」的统一文案。
+ *
+ * 198.18.0.0/15 单独给一句可操作提示：那是 Clash / mihomo 的 **fake-ip 默认段**，
+ * 开了 TUN/fake-ip 之后**任何**域名都会被解析到这里。只说「解析到内网/本机地址」
+ * 会让排查者去查 DNS 配置，而真正的原因是本机代理 —— 这是最常见的踩坑点。
+ */
+function directIpBlockedMessage(ip) {
+  const range = isFakeIpRange(ip)
+    ? '198.18.0.0/15'
+    : isFakeIpRangeV6(ip) ? '2001:2::/48' : '';
+  if (!range) return '禁止访问内网/本机地址';
+  return `禁止访问内网/本机地址（${ip}）。这个地址属于 ${range} —— Clash / mihomo 等代理的 **fake-ip** 占位段：`
+    + '开启 TUN/fake-ip 模式后，任何域名都会被解析到这些段里。'
+    // 两条出路都给：改代理配置，或显式打开本仓的开关。只说「关闭 fake-ip」会把
+    // 已经有代理在用的人逼到死角（关掉 fake-ip 可能连带关掉整个分流规则）。
+    // 同上：限定在「本机解析结果」，不夸大成「真实内网都安全」。
+    + '请关闭 fake-ip 或在 config.json 设置 webFetch.allowFakeIp: true（仅放行这两个占位段，本机解析结果里的内网仍然拒绝；代理二次解析出去的内网不在本层覆盖范围）。';
+}
+/**
+ * 只要第一个可尝试地址（既有导出，保持签名与语义不变）。
+ * 实现改成薄封装 resolveSafeAddresses —— 校验口径完全一致，只是丢弃其余地址。
+ */
+export async function resolveSafeHost(hostname, opts = {}) {
+  const [first] = await resolveSafeAddresses(hostname, opts);
+  return first;
+}
+
+// ── 端口白名单（t31：从 mcp-web-search-safe.js 移进来，两边共用一份）──────────────
+//
+// 为什么放在本文件：端口限制本来是 web-fetch 的策略，但校验点必须能覆盖**重定向的每一跳**。
+// 重定向循环在 safeFetch 里，所以判定也得在这里 —— 否则两处各存一份清单必然漂移，
+// 而漂移的那一侧正好是绕过的入口。
+//
+// 哪些调用方用：只有 web-fetch（`enforceAllowedPorts: true`）。图床/图片下载不传，
+// 它们的端口面与「模型可自由指定的 URL」不同，不该被这条策略绑住。
+export const ALLOWED_FETCH_PORTS = Object.freeze(['80', '443', '8080', '8443']);
+
+/**
+ * 端口白名单校验：**未写端口**按协议默认放行（http→80 / https→443）。
+ *
+ * 报错文案不回显完整 URL（可能带敏感 query），只报端口号。
+ */
+export function assertPortAllowed(rawUrl) {
+  const url = rawUrl instanceof URL ? rawUrl : new URL(String(rawUrl));
+  if (!url.port) return;
+  if (!ALLOWED_FETCH_PORTS.includes(url.port)) {
+    throw new Error('端口 ' + url.port + ' 不允许：只接受 ' + ALLOWED_FETCH_PORTS.join(' / ') + '（未写端口时按协议默认）');
+  }
+}
+
+/**
+ * 校验 URL 并解析出要连接的 IP。
+ *
+ * `opts.enforceAllowedPorts === true` 时才做端口白名单校验 —— 默认不做，
+ * 于是**不传 opts 的既有调用方行为逐字节不变**（图床、图片下载等）。
+ *
+ * 这一层做端口校验，而不是只在外层入口做一次：safeFetch 的重定向循环每跳都会回到这里，
+ * 所以「公网 80/443 → 302 到 http://x:6379/」这种绕法会在**跳转那一步**被拦下。
+ * 只在入口查一次是不够的 —— 那是 t31 修掉的真缺口。
+ */
+export async function validateFetchUrl(raw, opts = {}) {
   let url;
   try {
     url = new URL(String(raw ?? '').trim());
@@ -143,7 +337,8 @@ export async function validateFetchUrl(raw) {
   }
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error('仅允许 http/https');
   if (url.username || url.password) throw new Error('URL 不能包含凭据');
-  const ip = await resolveSafeHost(url.hostname);
+  if (opts?.enforceAllowedPorts === true) assertPortAllowed(url);
+  const ip = await resolveSafeHost(url.hostname, opts);
   return { url, ip };
 }
 
@@ -305,14 +500,26 @@ export async function safeFetch(urlString, maxChars = 50000, opts = {}) {
   validateLimit(maxChars, 'maxChars');
   const MAX_REDIRECTS = 5;
   let extraHeaders = normalizeHeaderOverrides(opts?.headers);
-  let { url, ip } = await validateFetchUrl(urlString);
+  // allowFakeIp 只影响**地址校验**，不影响请求形态：仍然把 hostname 钉死成已校验的 IP、
+  // servername 用域名做 SNI。**这只保证请求发往我们解析出的那个地址，不保证代理把它转发到哪里**
+  // —— TUN/fake-ip 场景下，远端到底连到哪儿由代理的映射与规则决定，不在本模块覆盖范围。
+  // 两个授权位都收敛成布尔并塞进 addressOpts —— 重定向循环每跳复用同一个对象，
+  // 于是「端口白名单只对第一跳生效」这个缺口（t31）在结构上就不可能再出现。
+  const addressOpts = {
+    allowFakeIp: opts?.allowFakeIp === true,
+    enforceAllowedPorts: opts?.enforceAllowedPorts === true,
+  };
+  let { url, ip } = await validateFetchUrl(urlString, addressOpts);
   const origin = url.origin;
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
     const result = await requestOnce(url, ip, maxChars, false, extraHeaders);
     if ([301, 302, 303, 307, 308].includes(result.statusCode)) {
       if (!result.redirect) throw new Error(`重定向缺少 Location: ${result.statusCode}`);
       const next = new URL(result.redirect, url).toString();
-      ({ url, ip } = await validateFetchUrl(next));
+      // 每一跳都重新校验，且**沿用同一份 addressOpts**（allowFakeIp + enforceAllowedPorts）。
+  // 这正是 t31 的修复点：以前这里只传 allowFakeIp，端口白名单在跳转后就不再生效，
+  // 公网 80/443 → 302 到 http://x:6379/ 能绕过 W3。
+      ({ url, ip } = await validateFetchUrl(next, addressOpts));
       if (url.origin !== origin) extraHeaders = null;
       continue;
     }

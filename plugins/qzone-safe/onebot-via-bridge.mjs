@@ -182,7 +182,7 @@ export function createOnebotViaBridge({ origin, token, timeoutMs = DEFAULT_TIMEO
    *   `send_qzone_msg` / `comment_qzone` / `like_qzone`).
    * @param {object} [params]  the action's parameters; must be a plain record.
    */
-  async function call(action, params) {
+  async function call(action, params, connection) {
     if (typeof action !== 'string' || ACTION.test(action) === false) {
       throw new QzoneOnebotBridgeError('invalid qzone bridge action', { code: 'invalid-action' });
     }
@@ -190,7 +190,7 @@ export function createOnebotViaBridge({ origin, token, timeoutMs = DEFAULT_TIMEO
     if (isPlainRecord(args) === false) {
       throw new QzoneOnebotBridgeError('invalid qzone bridge params', { code: 'invalid-params' });
     }
-    const body = JSON.stringify({ action, params: args });
+    const body = JSON.stringify({ action, params: args, ...(connection === undefined ? {} : { connection }) });
 
     const controller = new AbortController();
     let timer;
@@ -276,5 +276,27 @@ export function createOnebotViaBridge({ origin, token, timeoutMs = DEFAULT_TIMEO
     }
   }
 
+  async function readConnection() {
+    try {
+      const response = await fetchImpl(base + '/api/qzone/connection', {
+        method: 'GET',
+        headers: { authorization, accept: 'application/json' },
+        signal: AbortSignal.timeout(Math.min(1500, timeoutMs)),
+        redirect: 'error', cache: 'no-store', credentials: 'omit',
+      });
+      if (!response?.ok) return null;
+      const message = JSON.parse(await readCappedText(response, 2048));
+      const x = message?.connection;
+      if (message?.ok !== true || !isPlainRecord(x) || Object.keys(x).sort().join(',') !== 'account,epoch,instanceId' ||
+          !Number.isSafeInteger(x.epoch) || x.epoch < 1 ||
+          typeof x.account !== 'string' || !/^[1-9][0-9]{0,19}$/.test(x.account) ||
+          typeof x.instanceId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(x.instanceId)) return null;
+      return Object.freeze({ account: x.account, epoch: x.epoch, instanceId: x.instanceId });
+    } catch {
+      return null;
+    }
+  }
+
+  Object.defineProperty(call, 'readConnection', { value: readConnection });
   return call;
 }

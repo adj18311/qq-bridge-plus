@@ -8,6 +8,10 @@
 // - 所有调用走 OneBot HTTP API（httpUrl + accessToken）。
 import fs from 'node:fs';
 import path from 'node:path';
+// 接入清单解析：与桥接共用同一个 JSONC 解析器，不另写一份。
+import * as loadModulesConfigModule from './app/assemble.mjs';
+import { resolveBridgeHostPaths } from './app/paths.mjs';
+import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -21,11 +25,40 @@ import { serializeModelData } from './qq-model-view.js';
 import { longWaitFetch, longWaitBudget } from './long-wait-http.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, '..');
+/**
+ * 桥接根目录。
+ *
+ * 生产：默认 = 本文件上一级（仓库根），行为与以前完全一致。
+ * 隔离测试：可用 QQ_BRIDGE_ROOT 显式指向一棵完整的临时运行树，
+ *   从而让 config.json / state/console-token 的读取也落进临时目录 ——
+ *   **只设 DSH_HOME 不能达到这个目的**（那只影响 DSH 目录，不影响这里的 ROOT）。
+ *
+ * 这条接缝存在的理由：测试要证明「不读工作区真实配置」，就必须能真的把根换掉，
+ * 而不是靠"没调用到"来推断。默认值不变，生产零影响。
+ */
+// 与 bridge **同一份**宿主路径解析（src/app/paths.mjs 的 resolveBridgeHostPaths）。
+// 旧行为不变：什么都没设时 ROOT = __dirname/..，QQ_BRIDGE_ROOT 仍表示整棵运行树。
+// 目标布局新增的 _PROJECT_ROOT / _BASIC_ROOT / _CONFIG_FILE / _STATE_DIR 同样生效。
+// 显式传 env：与 bridge 同一理由（避免被注入后读到定义方作用域的 process）。
+const HOST_PATHS = resolveBridgeHostPaths({
+  fallbackRoot: path.resolve(__dirname, '..'),
+  env: process.env,
+  // entry: 'mcp' 的真实理由：**保住 R3 引入的隔离测试接缝**，不是"历史行为"。
+  // 基线（拆分前 原项目）里本文件根本没有 QQ_BRIDGE_ROOT 引用，
+  // 是 R3 为让 test-mcp-config-access-trace / l1 / l2 / structural-gate
+  // 能指向临时运行树而加的可选接缝。保留 'mcp' 策略是为了不打断这些测试；
+  // 它只影响 config/state 两个旧落点，不影响 projectRoot/selectableRoot/modulesFile。
+  entry: 'mcp'
+});
+const ROOT = HOST_PATHS.basicRoot;
+const CONFIG_FILE = HOST_PATHS.configFile ?? path.join(HOST_PATHS.projectRoot, 'config.json');
+const STATE_DIR = HOST_PATHS.stateDir ?? path.join(HOST_PATHS.projectRoot, 'state');
+const SELECTABLE_ROOT = HOST_PATHS.selectableRoot;
+const MODULES_FILE = HOST_PATHS.modulesFile;
 
 function loadConfig() {
   try {
-    let text = fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8');
+    let text = fs.readFileSync(CONFIG_FILE, 'utf8');
     if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
     return JSON.parse(text);
   } catch {
@@ -116,7 +149,7 @@ function readConsoleToken() {
     if (c.consoleToken) return String(c.consoleToken);
   } catch {}
   try {
-    const tokenFile = path.join(ROOT, 'state', 'console-token');
+    const tokenFile = path.join(STATE_DIR, 'console-token');
     return fs.readFileSync(tokenFile, 'utf8').trim();
   } catch {
     return '';
@@ -147,7 +180,7 @@ function describeBridgeError(value) {
 
 async function agentApi(path, init = {}) {
   const timeoutMs = init.timeoutMs || 15000;
-  const { timeoutMs: _omit, ...rest } = init;
+  const { timeoutMs: _omit, signal, ...rest } = init;
   const consoleToken = readConsoleToken();
   const headers = {
     'content-type': 'application/json',
@@ -162,7 +195,8 @@ async function agentApi(path, init = {}) {
   // 无令牌调用，桥接对它单独放行并按最小对象返回。
   headers['x-agent-call'] = '1';
   const request = path === '/api/socialV2/wait' ? longWaitFetch : fetch;
-  const requestInit = { ...rest, headers, signal: AbortSignal.timeout(timeoutMs) };
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const requestInit = { ...rest, headers, signal: signal ? AbortSignal.any([signal, deadline]) : deadline };
   // 只在长等待路径上补预算：这条分支同时保证 `longWaitFetch` 不会在非等待调用里被求值
   // （测试夹具用 vm 跑本文件时会剥掉 import，那个标识符在沙箱里不存在）。
   if (path === '/api/socialV2/wait') requestInit.timeoutMs = timeoutMs;
@@ -252,6 +286,14 @@ const TOOL_CONFIG_FLAGS = {
   qq_get_self_image: 'getSelfImage',
   qq_sticker_note: 'stickerNote',
   qq_set_sticker_remark: 'setStickerRemark',
+  // ⚠ 贴吧这两条在 C4-B（2026-12-03 删静态注册）之后**已无实际拦截作用**：
+  // 静态注册已删除，而模块侧 registerTiebaTools → isToolEnabled() 先按同一份
+  // cfg.socialV2.tools 判过一次（tools.mjs:120/157），到这里永远是"该注册的"。
+  // **保留**（不是漏删）的三个理由：
+  //   ① disabledTools 诊断：删了会少两条可观测信息（本项目的教训是"故障要能查"）；
+  //   ② 兜底：将来若有别的路径绕过模块直接注册同名工具，这里还能拦一层；
+  //   ③ 改动面：删它只让代码更干净，却少一层未知保护，当前阶段不划算。
+  // 四开关判定仍以模块侧为**唯一真实判据**；本表对贴吧是冗余，不是主判据。
   qq_tieba_list: 'tiebaList',
   qq_tieba_read: 'tiebaRead',
   // 鱼缸日记四件套：同一个 'diary' 开关。控制台关掉后四个工具一起从注册表消失。
@@ -261,6 +303,26 @@ const TOOL_CONFIG_FLAGS = {
   qq_diary_delete: 'diary',
 };
 const disabledTools = [];
+/**
+ * ── 贴吧开关已下沉到模块（C4-B，2026-12-03）──────────────────────────────
+ *
+ * 本包装器**会**影响到模块注册：模块拿到的 registerTool 就是
+ * `(name,desc,shape,handler) => server.tool(...)`（见下方装配段），
+ * 因此这里按 `TOOL_CONFIG_FLAGS` 拦截时，**模块自己注册的工具也会被拦**。
+ *
+ * 贴吧的两个工具已从本文件的静态注册迁走（唯一注册点在
+ * `Selectable/Tieba/tools.mjs` 的 registerTiebaTools），开关判定也一并
+ * **下沉到模块**：`isToolEnabled()` 读 `getConfig()?.socialV2?.tools`，
+ * 而注入的 `getTiebaToolConfig()` 交出的正是同一份 `cfg.socialV2.tools`。
+ *
+ * 于是在贴吧这条线上，两侧判据**逐值等价**（都是 `tools.tiebaList !== false` /
+ * `tools.tiebaRead !== false`，读同一份 cfg）。按 Codex 裁决 C4-B，
+ * `TOOL_CONFIG_FLAGS` 里那两条**予以保留**（冗余而非主判据），原因见该表上方的注释：
+ * 诊断可观测性 + 对"绕过模块直接注册"这类未来路径的兜底。
+ *
+ * ⚠ 因此：**贴吧工具的开关"真实判据"是模块侧**。本文件的过滤对这两个名字
+ *   目前恒不触发（模块已先判过），不要把它当成门禁来读。
+ */
 {
   const registerTool = server.tool.bind(server);
   server.tool = (name, ...rest) => {
@@ -689,12 +751,13 @@ server.tool(
     minNewMessages: z.number().optional().describe('仅 messages 用途：至少等到多少条新消息才进入静默窗口，默认 1；reply 用途会忽略它'),
     quietMs: z.number().optional().describe('静默窗口毫秒数：群聊由桥接固定覆盖为 3000，且无论 purpose 是 messages 还是 reply，首条新消息后最多再等 6000 毫秒（后续消息不延长）；私聊 purpose="reply" 同样固定覆盖为 3000（不受该参数与后台最小静默影响，无 6 秒上限）；私聊 purpose="messages" 省略 quietMs 时使用后台原默认值（通常 10000~12000），不要拿 replyTiming=3000 的 3 秒代入 messages；reply 从最后来信开始计时，messages 只在等到新消息后计时；群聊与私聊 reply 不受该参数与后台配置影响，私聊 messages 缺省取后台配置')
   },
-  async ({ key, token, purpose, timeoutMs, minNewMessages, quietMs }) => {
+  async ({ key, token, purpose, timeoutMs, minNewMessages, quietMs }, { signal } = {}) => {
     try {
       const data = await agentApi('/api/socialV2/wait', {
         method: 'POST',
         body: JSON.stringify({ key, purpose, timeoutMs, minNewMessages, quietMs }),
         headers: { 'x-agent-token': token },
+        signal,
         timeoutMs: longWaitBudget(timeoutMs, getConfig()?.socialV2?.wait)
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
@@ -1312,73 +1375,8 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
   );
 }
 
-// ── 贴吧楼层图片：URL → 图像内容（t78 切片）─────────────────────────────────
-//
-// 分工（设计如此）：桥接端点只**提取并返回 URL 数组**（`images: [...]`），
-// 下载与「变成图像内容」在这里——因为 MCP 侧已有现成范式：`qq_get_message_images` 就是把图片
-// 作为 `{ type:'image', mimeType, data }` 直接返回给视觉模型。
-//
-// 数量/体积上限、逐张的「未取」说明都由 `tieba-lib.js` 的 `buildTiebaImageContent` 实现
-// （那里同一处放 `TIEBA_IMAGE_MAX` / `TIEBA_IMAGE_BYTES_MAX` / `TIEBA_IMAGE_TOTAL_BYTES_MAX` /
-// 移动版 UA，避免两处漂移），这里只负责**按需加载**并把它交付给模型。依赖是**惰性**加载的：
-//   · 模块按需加载（不是进程启动时）：读帖工具第一次被调用（或第一次真的读到带图的楼层）才加载；
-//   · 加载失败（模块缺失/环境裁剪）**如实说明**，绝不让整个工具报错——正文本身还是有价值的；
-//   · 也不写成文件顶部的静态 import：那会让「只复制少数几个文件」的测试夹具直接启动失败
-//     （scripts/test-qq-model-view.mjs 就只复制 mcp-snowluma-safe.js / qq-model-view.js / sensitive.js）。
-let tiebaImageModulePromise = null;
-function loadTiebaImageModule() {
-  if (!tiebaImageModulePromise) {
-    tiebaImageModulePromise = import('./tieba-lib.js').catch((error) => {
-      tiebaImageModulePromise = null; // 失败不缓存，下次调用可以重试
-      throw error;
-    });
-  }
-  return tiebaImageModulePromise;
-}
-
-/**
- * `qq_tieba_read` 的调用超时：`60000 + 20000 × 计划页数`（不传 pages / 单页 ⇒ 80 秒，
- * 5 页 ⇒ 160 秒，10 页 ⇒ 260 秒）。
- *
- * 为什么按页数自适应：桥接端是**逐页串行**抓取（每页之间还有节流间隔），固定 120 秒在 10 页时
- * 会把「还在正常抓取」误判成超时；反过来单页请求也没必要占着 260 秒的预算。
- * 「计划页数」**复用 tieba-lib 的 `normalizePageRange`**（就是上面那条惰性加载路径，没有第二份
- * 页码范围解析）：它已经把「一次最多 `THREAD_PAGES_MAX`（10）页」的截断算好了，所以 `pages=1-12`
- * 的计划页数是 10、超时也是 260 秒，与桥接真正会抓的页数一致。
- * 纯算术单独一个函数，是为了可离线断言（`scripts/test-tieba-lib.mjs` 直接看真实回调用的毫秒数）。
- */
-function tiebaReadTimeoutMs(plannedPages) {
-  const count = Number.isFinite(plannedPages) && plannedPages > 0 ? Math.floor(plannedPages) : 1;
-  return 60000 + 20000 * count;
-}
-
-/** 巡逻单次读帖的页数兜底（与 `tieba-lib.js` 的 `PATROL_DEFAULTS.maxPagesPerThread` 一致）。 */
+/** 巡逻单次读帖的页数兜底（与模块侧工具配置的默认值一致）。 */
 const PATROL_MAX_PAGES_FALLBACK = 2;
-
-/**
- * 从 `pages` 参数解析出计划页数（走 tieba-lib 的惰性加载入口），再算超时；模块不可用就按单页预算。
- *
- * `reason="patrol"`（自主逛贴吧，t79）时额外按巡逻的页数预算截断：桥接会把巡逻读帖**钳到前 N 页**，
- * 所以等待预算也该按截断后的页数算，不能按模型「想要 10 页」占着 260 秒。
- * ⚠️ 只在**显式**传 `patrol` 时钳制：不传 reason（或 `user`）时与改动前逐字节一致 ——
- * `scripts/test-tieba-lib.mjs` 里那组超时断言（10 页 ⇒ 260 秒）就是这个契约的钉子。
- */
-async function resolveTiebaReadTimeoutMs(pages, { reason, maxPagesPerThread } = {}) {
-  try {
-    const { normalizePageRange } = await loadTiebaImageModule();
-    if (typeof normalizePageRange === 'function') {
-      const patrol = String(reason ?? '').trim().toLowerCase() === 'patrol';
-      const bound = Number(maxPagesPerThread) >= 1 ? Math.floor(Number(maxPagesPerThread)) : PATROL_MAX_PAGES_FALLBACK;
-      const { pages: planned } = patrol
-        ? normalizePageRange(pages, { maxPages: bound })
-        : normalizePageRange(pages);
-      return tiebaReadTimeoutMs(Array.isArray(planned) ? planned.length : 1);
-    }
-  } catch {
-    // 模块缺失/被裁剪：算不出计划页数不该让读帖整体失败，退回单页预算（80 秒）。
-  }
-  return tiebaReadTimeoutMs(1);
-}
 
 /**
  * 巡逻页数预算（`socialV2.patrol.maxPagesPerThread`）。配置里通常没有这一节（默认值在桥接的
@@ -1393,245 +1391,134 @@ function patrolMaxPagesPerThread() {
   }
 }
 
-// ── 贴吧只读工具（二代仿真模式） ──────────────────────────────────────────────
-//
-// 桥接侧是 GET 端点 `/api/socialV2/tieba/bar` 与 `/api/socialV2/tieba/thread`，成功返回
-// `{ok:true,key,url,blocked,text}`，失败返回 `{ok:false,error,throttled}`（被节流时 HTTP 429）。
-// agentApi 已经在非 2xx 和 `ok:false` 两种情况下抛出 `error`，所以这里**不需要**再解析一遍 body.ok。
-//
-// text / error 都是桥接写好的成品文案：命中百度安全验证时 text 就是那句
-// 「【贴吧】被百度安全验证拦住了…改用 mcp__web-search-safe__web_search 搜 site:tieba.baidu.com」。
-// 这里原样透传，不改写、不吞掉、也不再追加自己的解释 —— 多包一层措辞只会让降级路径失真。
-if (cfg.socialV2?.tools?.tiebaList !== false) {
-  server.tool(
-    'qq_tieba_list',
-    '查看某个百度贴吧「吧」的帖子列表（只读）。bar 传**吧名本身**（例如「原神」「编程」），不要带 http 链接、不要带「吧」以外的后缀、也不要加多余符号；page 从 1 开始、最多 100（默认 1）。这是只读工具：不会发帖、不会回帖、不需要登录。**发起方必须自己说清**：你自己想起来看一眼（话题相关，属于自主巡逻；后台机会按北京时间 07:00–23:00 调度）传 reason="patrol"（缺省也算 patrol）——这会占用**每日自主访问上限（以当前生效配置为准）**，并在静默时段 23:00–07:00（北京时间）被拒；用户在会话里**明确要求**你去看时传 reason="user"（是否豁免以桥接校验为准，来源不明按自主访问计数）。想看更多页要在会话里先问用户，被拒（如 PATROL_DAILY_CAP / PATROL_DISABLED）如实说明、不要重试、不要绕道。如果这次抓取被百度安全验证拦住，返回的 text 会直接给出降级搜索建议（用 mcp__web-search-safe__web_search 搜 site:tieba.baidu.com），照那段话做即可，不要反复重试本工具。',
-    {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-      bar: z.string().describe('吧名本身，例如「原神」「编程」（不是 URL，也不要写成「原神吧」以外的形式）'),
-      page: z.number().int().positive().optional().describe('页码，从 1 开始（最多 100），默认 1'),
-      reason: z.enum(['patrol', 'user']).optional().describe('发起方：自己想起来看 = "patrol"（缺省即 patrol，占每日上限，静默时段 23:00–07:00 北京时间被拒）；用户明确要求 = "user"（是否豁免以桥接校验为准，来源不明按自主访问计数）'),
-      trigger: z.string().optional().describe('触发这次访问的话题（一句话，如「群里在聊原神新版本」），只记进巡逻日志；patrol 时请填')
-    },
-    async ({ key, token, bar, page, reason, trigger }) => {
-      try {
-        const q = new URLSearchParams({ key, bar: String(bar) });
-        if (page !== undefined) q.set('page', String(page));
-        if (reason !== undefined) q.set('reason', String(reason));
-        if (trigger !== undefined && String(trigger).trim() !== '') q.set('trigger', String(trigger).slice(0, 120));
-        const data = await agentApi(`/api/socialV2/tieba/bar?${q.toString()}`, {
-          headers: { 'x-agent-token': token },
-          timeoutMs: 120000
-        });
-        // 端点给的 text 是给模型看的成品（含被拦时的降级建议），原样返回。
-        if (typeof data?.text === 'string' && data.text) {
-          return { content: [{ type: 'text', text: data.text }] };
-        }
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        // 失败时同样原样透传 error（被节流/被安全验证/被巡逻闸门拒绝的说明都在这句里）。
-        return { content: [{ type: 'text', text: String(error?.message ?? error) }], isError: true };
-      }
+/**
+ * 贴吧模块的**窄配置投影**（C4-A）：注入给 `registerTiebaTools({ getConfig })` 的那一个。
+ *
+ * ── 为什么是「窄」──────────────────────────────────────────────────────────
+ * 模块侧只消费两个字段（`Selectable/Tieba/tools.mjs`）：
+ *   :75  `getConfig()?.socialV2?.tools`                    → qq_tieba_list / qq_tieba_read 的开关
+ *   :92  `getConfig()?.socialV2?.patrol?.maxPagesPerThread` → 巡逻读帖的页数预算
+ * 所以这里**只**构造这两个字段，绝不把整份 cfg 交出去 ——
+ * cfg 里有 allow/deny 名单、consoleToken、snowluma.accessToken 等凭据，
+ * 模块完全不需要，给了就是扩大暴露面。返回的是**新建的字面量对象**，
+ * 结构上就不可能与 cfg 共享引用（改了它也不会反写 cfg）。
+ *
+ * ── 时序语义（如实标注，别读成"全动态"）────────────────────────────────────
+ *   · 工具开关 tiebaList / tiebaRead：取 **启动快照 `cfg`**。
+ *     真实的判定点在模块的 `isToolEnabled()`，而它只在 **register 那一刻**被调用一次
+ *     （MCP 工具表是启动期一次性发布的，之后不会增减）。所以"注册时读到的值"等价于
+ *     "本次进程生命周期内生效的值"；再每调用一次去重读盘，读到的也是同一个结果，
+ *     只是多了一次无意义的 fs.readFileSync。
+ *     取 `cfg` 而**不是**重新读盘，还有一个必须的理由：本文件 :1438/:1473 的旧静态注册
+ *     用的也是 `cfg`。两步合流的过渡期内，模块侧必须与静态注册看到**同一份**开关值，
+ *     否则"清单里关掉 tiebaList"可能出现一边注册、一边不注册的分叉。
+ *   · 巡逻预算 maxPagesPerThread：**每次真正动态读取**（`getConfig()` 重新读盘）。
+ *     它是 `qq_tieba_read` **每次调用时**才算的（tools.mjs:180），
+ *     控制台改完 socialV2.patrol 后无需重启 MCP 就能生效 —— 这条是真实运行时语义。
+ *
+ * ── 已核实的"没有热更新路径" ───────────────────────────────────────────────
+ * 本文件全篇没有 `fs.watch` /`watchFile`，也没有 reloadConfig；
+ * `disabledTools` 过滤器（:301）与所有条件注册（:1438/:1473 等）同样只看 `cfg`。
+ * ⇒ MCP 进程的工具**开关面**本来就是启动快照语义，这里没有引入新的时序差异。
+ *   （桥接进程的 `POST /api/socialV2/config` 只热更新**桥接自己的**内存 cfg，
+ *     不跨进程通知 MCP；那个端点改的是同一份 config.json，本函数下次读盘才会看到。）
+ *
+ * ── 形态 ───────────────────────────────────────────────────────────────────
+ * 是 `() => ({...})` 的**实时构造函数**，不是 `() => frozenSnapshot`：
+ * 每次调用都新读 `getConfig()`、新造对象，调用方拿到的对象互不影响。
+ *
+ * @returns {{socialV2:{tools:{tiebaList:boolean|undefined,tiebaRead:boolean|undefined},patrol:{maxPagesPerThread:number|undefined}}}}
+ */
+function getTiebaToolConfig() {
+  let patrol;
+  try {
+    patrol = getConfig()?.socialV2?.patrol?.maxPagesPerThread;
+  } catch {
+    // 配置读盘/解析失败（文件损坏、权限）不该让工具注册整体失败：
+    // 退回 undefined ⇒ 模块侧 patrolMaxPagesPerThread() 用 PATROL_MAX_PAGES_FALLBACK(=2)。
+    patrol = undefined;
+  }
+  return {
+    socialV2: {
+      // 启动快照语义（见上）：与 :1438/:1473 的静态注册同源。
+      tools: {
+        tiebaList: cfg.socialV2?.tools?.tiebaList,
+        tiebaRead: cfg.socialV2?.tools?.tiebaRead
+      },
+      patrol: { maxPagesPerThread: patrol }
     }
-  );
+  };
 }
 
-if (cfg.socialV2?.tools?.tiebaRead !== false) {
-  server.tool(
-    'qq_tieba_read',
-    '读取某个百度贴吧帖子的正文与回复（只读）。tid 是帖子链接里的那串数字，从这些形态里取：…/p/<tid>、…/f?kz=<tid>、…/mo/q/m?kz=<tid>（三种链接指向同一个帖子）。链接里带 pn=N 或页面上写「第 N 页」时，把 N 传给 page；page 从 1 开始、最多 100（默认 1）。**想看更多页就带 pages**：pages 是字符串，写单页 "2" 或范围 "1-3"（也接受 "1,3"），一次最多 10 页，超出会被截断并在正文里写明「只取了前 N 页」；不传 pages 就只读 page 那一页。**页数越多越慢**（逐页串行抓取），所以本工具的等待预算按页数自适应（单页 80 秒、10 页 260 秒）。**发起方必须自己说清**：你自己想起来看（话题相关，属于自主巡逻；后台机会按北京时间 07:00–23:00 调度）传 reason="patrol"（缺省也算 patrol）——巡逻**单次最多读前两页**（第 3 页起没有预算，超出的页会被钳掉并在正文里写明），并占用**每日自主访问上限（以当前生效配置为准）**、静默时段 23:00–07:00（北京时间）被拒；**想继续往后读，先在会话里问一句「这条帖后面还有料，要我继续读吗？」，用户同意后再读（是否计入额度以桥接判定为准）**；用户在会话里**明确要求**你去看时传 reason="user"（是否豁免以桥接校验为准，来源不明按自主访问计数）。被拒（如 PATROL_DAILY_CAP / PATROL_DISABLED）如实说明、不要重试、不要绕道。**楼层里的图片会直接作为图像内容返回**（一次最多 10 张、单张 ≤4MiB、合计 ≤25MiB，超出的会在文字里注明「未取」及张数）——所以第一页没图时，用 pages 往后翻页也常常能看到后面几页的图。这是只读工具：不会回帖、不会点赞、不需要登录。如果这次抓取被百度安全验证拦住，返回的 text 会直接给出降级搜索建议（用 mcp__web-search-safe__web_search 搜 site:tieba.baidu.com），照那段话做即可，不要反复重试本工具。',
-    {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-      tid: z.string().describe('帖子 tid（帖子链接里的那串数字：…/p/<tid>、…/f?kz=<tid>、…/mo/q/m?kz=<tid>；必须是纯数字）'),
-      page: z.number().int().positive().optional().describe('页码：链接带 pn=N 或写着「第 N 页」时传 N；从 1 开始（最多 100），默认 1'),
-      pages: z.string().optional().describe('想看多页时传页码范围字符串：单页 "2"、连续多页 "1-3"、离散页 "1,3"；一次最多 10 页（超出会截断并说明）。不传就只读 page 那一页'),
-      reason: z.enum(['patrol', 'user']).optional().describe('发起方：自己想起来看 = "patrol"（缺省即 patrol：最多前两页、占每日上限、静默时段 23:00–07:00 北京时间被拒）；用户明确要求 = "user"（是否豁免以桥接校验为准，来源不明按自主访问计数）'),
-      trigger: z.string().optional().describe('触发这次访问的话题（一句话，如「群里在聊原神新版本」），只记进巡逻日志；patrol 时请填')
-    },
-    async ({ key, token, tid, page, pages, reason, trigger }) => {
-      try {
-        const q = new URLSearchParams({ key, tid: String(tid) });
-        if (page !== undefined) q.set('page', String(page));
-        if (pages !== undefined && String(pages).trim() !== '') q.set('pages', String(pages).trim());
-        if (reason !== undefined) q.set('reason', String(reason));
-        if (trigger !== undefined && String(trigger).trim() !== '') q.set('trigger', String(trigger).slice(0, 120));
-        // 超时按**计划页数**自适应（见 `resolveTiebaReadTimeoutMs`）：桥接逐页串行抓取，
-        // 页数越多越慢，固定 120 秒在 10 页时会误杀正常抓取、单页时又白白占预算；
-        // patrol 还要按巡逻的页数预算再截一次（桥接会把巡逻读帖钳到前 N 页）。
-        const timeoutMs = await resolveTiebaReadTimeoutMs(pages, {
-          reason,
-          maxPagesPerThread: patrolMaxPagesPerThread()
-        });
-        const data = await agentApi(`/api/socialV2/tieba/thread?${q.toString()}`, {
-          headers: { 'x-agent-token': token },
-          timeoutMs
-        });
-        // 楼层图片：桥接只给了 URL 数组，**下载与变成图像内容在这里做**（见上面的惰性加载器）。
-        // 数量/体积超限与下载失败都写进文字里，绝不静默：模型要能知道「本来有几张、为什么少了几张」。
-        const imageUrls = Array.isArray(data?.images) ? data.images : [];
-        const foundCount = Number(data?.imagesFound) > imageUrls.length ? Number(data.imagesFound) : imageUrls.length;
-        let imageContent = [];
-        let notes = [];
-        if (imageUrls.length) {
-          try {
-            const { buildTiebaImageContent } = await loadTiebaImageModule();
-            ({ content: imageContent, notes } = await buildTiebaImageContent(imageUrls));
-          } catch (error) {
-            notes = [`（图片模块不可用，本次未取图：${error?.message ?? error}）`];
-          }
-        }
-        // 同 qq_tieba_list：text 原样透传；图片说明单独一段，不去改写桥接写好的正文。
-        // 没有 `notes` = 桥接**没给任何图片地址**：这里如实说「没有楼层图片可取」并留一个出口——
-        // 桥接正文里可能已经写明「只认出 N 个服务端占位地址」，别让这两句看起来互相矛盾
-        // （占位地址是「有图片槽位但取不到真图」，不是「这帖没有图」）。
-        const baseText = typeof data?.text === 'string' && data.text ? data.text : serializeModelData(data);
-        const text = notes.length
-          ? `${baseText}\n\n本次楼层图片（页面里共认出 ${foundCount} 张）：\n${notes.join('\n')}`
-          : imageUrls.length
-            ? `${baseText}\n\n（本次认出的 ${imageUrls.length} 张楼层图片地址没能取回图像内容）`
-            : `${baseText}\n\n（本次读的页面里没有楼层图片可取；若正文里写了「占位地址」，那就是服务端只给占位图、没有真图）`;
-        return { content: [{ type: 'text', text }, ...imageContent] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: String(error?.message ?? error) }], isError: true };
-      }
-    }
-  );
+
+/**
+ * 脱敏诊断：错误只留出错类型与字段位置，不留配置取值（接入清单里可能就写着凭据）。
+ *
+ * 为什么必须在本文件里有定义：模块工具发布块在 import 装配器失败时会调它，
+ * 而那个块是顶层 await 区，缺函数就是启动即 ReferenceError —— 整个 MCP server 挂掉。
+ */
+function redactDiag(error) {
+  if (error === null || error === undefined) return 'unknown';
+  const kind = typeof error.kind === 'string' && error.kind ? error.kind : (error.code ?? error.name ?? 'error');
+  const field = typeof error.field === 'string' && error.field ? ' @ ' + error.field : '';
+  return String(kind) + field;
 }
 
-// ── 鱼缸日记（Fish Diary）：两个纯文本日记文件的读写工具 ──────────────────
-// 隐私铁律（四个工具的描述里都写了，这里再说一遍）：**私密日记内容不得在群聊中转述**。
-// 日记永远只在「用户主动问起 / 用户明确要求记录」时使用；读到的正文默认只对用户本人
-// 复述，绝不主动贴进群聊、也不在群聊里做摘要。
-if (cfg.socialV2?.tools?.diary !== false) {
-  const DIARY_PRIVACY_NOTE = '**私密日记内容不得在群聊中转述**：日记正文只对用户本人复述，绝不主动贴进群聊或在群里做摘要。';
-
-  server.tool(
-    'qq_diary_read',
-    `读取鱼缸日记（只读，不计入每日写入额度）。两本日记：which="notebook"（日常记录）或 which="privy"（私密）。分页参数三选一即可：offset（字节偏移，来自上次返回的 nextOffset，最精确）、afterLine（从第 N 行开始，1-based 行号）、都不给就从头读。maxLines/maxBytes 可以调小单页大小（上限 500 行 / 64KB），单行本身超长时整行返回并置 overlongLine=true。返回里 hasMore 表示后面还有、nextOffset 原样传给下一次调用即可接着读；afterLine 超过文件总行数时不会回落第一页，而是返回空页（text 为空、lineCount=0、startLine=总行数+1、afterLineBeyondEnd=true），用它探「有没有新内容」是安全的；sha256 是全文快照，edit/delete 时可以带上做乐观锁。${DIARY_PRIVACY_NOTE}`,
-    {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-      which: z.enum(['notebook', 'privy']).describe('读哪一本：notebook = 日常记录，privy = 私密日记'),
-      offset: z.number().int().nonnegative().optional().describe('字节偏移，直接传上次返回的 nextOffset；与 afterLine 二选一'),
-      afterLine: z.number().int().positive().optional().describe('从第几行开始读（1-based）；与 offset 二选一'),
-      maxLines: z.number().int().positive().optional().describe('本页最多多少行（上限 500），默认 500'),
-      maxBytes: z.number().int().positive().optional().describe('本页最多多少字节（上限 65536），默认 65536')
-    },
-    async ({ key, token, which, offset, afterLine, maxLines, maxBytes }) => {
-      try {
-        const payload = { key, which };
-        if (offset !== undefined) payload.offset = offset;
-        if (afterLine !== undefined) payload.afterLine = afterLine;
-        if (maxLines !== undefined) payload.maxLines = maxLines;
-        if (maxBytes !== undefined) payload.maxBytes = maxBytes;
-        const data = await agentApi('/api/socialV2/diary/read', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `读取日记失败：${error?.message ?? error}` }], isError: true };
+/**
+ * 可选模块提供的 MCP 工具：**通用发布**，不认识任何具体模块。
+ *
+ * 装配层（src/app/assemble.mjs 的 loadToolRegistrars）负责按接入清单解析出
+ * 「哪些模块提供了工具注册函数」，本文件只把它们发布到 server 上。
+ * 工具名、schema、描述、handler 全在模块内（例如 Selectable/Diary/tools.mjs）。
+ *
+ * 失败语义：
+ *   · 清单非法/模块入口缺失 → 不发布，但留**脱敏**诊断（只 kind + 模块 id，不含取值）；
+ *   · 某个模块注册抛错 → 只影响该模块，其余模块照常发布；
+ *   · 都不影响基础 MCP server 本身启动。
+ */
+{
+  let registrars = [];
+  let diags = [];
+  try {
+    const { loadToolRegistrars } = await import('./app/assemble.mjs');
+    // 传完整宿主路径上下文（R4-2 Codex 第 1 条）：
+    // 零参数调用会让 loadToolRegistrars 回落到"assemble.mjs 所在根 + 旧 env"，
+    // 目标布局下与 bridge 看到的不是同一份清单/模块根。
+    ({ tools: registrars, diagnostics: diags } = await loadToolRegistrars({
+      selectableRoot: SELECTABLE_ROOT,
+      file: MODULES_FILE,
+      projectRoot: HOST_PATHS.projectRoot,
+      basicRoot: HOST_PATHS.basicRoot
+    }));
+  } catch (error) {
+    diags = [{ kind: 'assembler-unavailable', reason: redactDiag(error) }];
+  }
+  for (const diag of diags) {
+    process.stderr.write(`[mcp] 模块工具诊断：${diag.kind}${diag.moduleId ? ' ' + diag.moduleId : ''}${diag.reason ? ' ' + diag.reason : ''}
+`);
+  }
+  for (const entry of registrars) {
+    // 运行期工具门禁：与既有 socialV2.tools 开关保持兼容（按模块名映射）。
+    if (entry.moduleId === 'diary' && cfg.socialV2?.tools?.diary === false) continue;
+    try {
+      // ── 模块专属的窄能力注入（C4-A）────────────────────────────────────
+      // 通用能力只有 registerTool / agentApi；Tieba 的 MCP 工具面还需要一个**窄**
+      // getConfig（`registerTiebaTools` 对缺失/非函数会直接抛
+      // "registerTiebaTools: MCP 窄 getConfig 必填"）。这里只对 tieba 注入，
+      // 其它模块拿到的 deps 与改动前**逐键一致**（不多一个键）。
+      const names = entry.register({
+        registerTool: (name, desc, shape, handler) => server.tool(name, desc, shape, handler),
+        agentApi,
+        ...(entry.moduleId === 'tieba' ? { getConfig: getTiebaToolConfig } : {})
+      });
+      if (Array.isArray(names) && names.length === 0) {
+        process.stderr.write(`[mcp] 模块 ${entry.moduleId} 未注册任何工具（不视为错误，但需核查）\n`);
       }
+    } catch (error) {
+      process.stderr.write(`[mcp] 模块 ${entry.moduleId} 工具注册失败：${redactDiag(error)}
+`);
     }
-  );
-
-  server.tool(
-    'qq_diary_write',
-    `写入鱼缸日记（整篇覆盖或追加）。which="notebook" 或 "privy"。mode="overwrite" 整篇替换（会先备份旧版本）、mode="append" 追加到末尾（不备份，自动补行尾换行）。文件不存在会自动创建。限额（默认值，可在控制台调整）：单次 1MB、单文件 10MB、每本每北京自然日 10 次写入（append 也算一次）；超限直接拒绝且**不会部分写入**。返回里有 sha256 和 lineCount，可留给后续 edit/delete 做乐观锁。${DIARY_PRIVACY_NOTE}`,
-    {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-      which: z.enum(['notebook', 'privy']).describe('写哪一本：notebook = 日常记录，privy = 私密日记'),
-      text: z.string().describe('要写入的正文（整篇替换时的完整内容，追加时是要追加的那段）'),
-      mode: z.enum(['overwrite', 'append']).optional().describe('overwrite = 整篇替换（默认，先备份）；append = 追加到末尾')
-    },
-    async ({ key, token, which, text, mode }) => {
-      try {
-        const payload = { key, which, text };
-        if (mode !== undefined) payload.mode = mode;
-        const data = await agentApi('/api/socialV2/diary/write', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `写入日记失败：${error?.message ?? error}` }], isError: true };
-      }
-    }
-  );
-
-  server.tool(
-    'qq_diary_edit',
-    `精细编辑鱼缸日记（改一处，不是整篇覆盖）。which="notebook" 或 "privy"。两种模式**二选一**：
-① 内容模式（最常用）：给 oldText + newText，把 oldText 换成 newText；oldText 在文件里出现多次会报 ambiguous-match，这时加 replaceAll=true 全换；newText 传空字符串等于删除这段。不做正则。
-② 行号模式：op="replaceLines" 配 start/end（1-based，闭区间）+ text；op="insertBefore"/"insertAfter" 配 line + text；op="deleteLines" 配 start/end。
-可以给 sha256（来自 read/write/edit 的返回）做乐观锁：文件在此期间被改过就报 stale-snapshot，要求重新读取。会先备份旧版本。${DIARY_PRIVACY_NOTE}`,
-    {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-      which: z.enum(['notebook', 'privy']).describe('改哪一本：notebook = 日常记录，privy = 私密日记'),
-      sha256: z.string().optional().describe('可选乐观锁：带上 read/write 返回的 sha256，文件被改过就拒绝并报 stale-snapshot'),
-      oldText: z.string().optional().describe('内容模式：要被替换的原文（必须精确匹配、非空）。与 op 行号模式二选一'),
-      newText: z.string().optional().describe('内容模式：替换成的新文本；传空字符串 = 删除这段'),
-      replaceAll: z.boolean().optional().describe('内容模式：oldText 出现多次时是否全部替换（默认 false，多次会报 ambiguous-match）'),
-      op: z.enum(['replaceLines', 'insertBefore', 'insertAfter', 'deleteLines', 'replaceText']).optional().describe('行号模式的编辑类型；日常替换请直接用 oldText/newText，不要传 op'),
-      start: z.number().int().positive().optional().describe('行号模式：起始行（1-based，闭区间），配 replaceLines / deleteLines'),
-      end: z.number().int().positive().optional().describe('行号模式：结束行（1-based，闭区间，含该行），配 replaceLines / deleteLines'),
-      line: z.number().int().positive().optional().describe('行号模式：目标行（1-based），配 insertBefore / insertAfter'),
-      text: z.string().optional().describe('行号模式：替换或插入的正文（deleteLines 不需要）')
-    },
-    async ({ key, token, which, sha256, oldText, newText, replaceAll, op, start, end, line, text }) => {
-      try {
-        const payload = { key, which };
-        if (sha256 !== undefined && sha256 !== null) payload.sha256 = sha256;
-        if (op !== undefined) payload.op = op;
-        if (oldText !== undefined) payload.oldText = oldText;
-        if (newText !== undefined) payload.newText = newText;
-        if (replaceAll !== undefined) payload.replaceAll = replaceAll;
-        if (start !== undefined) payload.start = start;
-        if (end !== undefined) payload.end = end;
-        if (line !== undefined) payload.line = line;
-        if (text !== undefined && text !== null) payload.text = text;
-        const data = await agentApi('/api/socialV2/diary/edit', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `编辑日记失败：${error?.message ?? error}` }], isError: true };
-      }
-    }
-  );
-
-  server.tool(
-    'qq_diary_delete',
-    `清空一本鱼缸日记（软删除：正文清空，文件保留为空，不删文件本身）。which="notebook" 或 "privy"。可选传 sha256 做乐观锁 —— 只有当前内容和这个快照一致时才清空，避免误删用户刚写的东西。算一次写入额度，清空前会自动留一份备份（正文本来就是空的话没有内容可备份）。工具面没有 restore 工具，但这份备份可以在控制台「鱼缸日记」的备份列表里恢复回原文件；对用户说明时按这个事实讲，别承诺找不回来。执行前先跟用户确认。${DIARY_PRIVACY_NOTE}`,
-    {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-      which: z.enum(['notebook', 'privy']).describe('清空哪一本：notebook = 日常记录，privy = 私密日记'),
-      sha256: z.string().optional().describe('可选乐观锁：只有当前内容 sha256 与此一致才清空（不一致报 stale-snapshot）')
-    },
-    async ({ key, token, which, sha256 }) => {
-      try {
-        const payload = { key, which };
-        if (sha256 !== undefined && sha256 !== null) payload.sha256 = sha256;
-        const data = await agentApi('/api/socialV2/diary/delete', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-          headers: { 'x-agent-token': token }
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `清空日记失败：${error?.message ?? error}` }], isError: true };
-      }
-    }
-  );
+  }
 }
 
 await server.connect(new StdioServerTransport());

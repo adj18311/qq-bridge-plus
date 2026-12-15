@@ -17,9 +17,9 @@ export const XHH_PLUGIN_FILES = Object.freeze([
   'safe-fetch.mjs',
 ]);
 
-// 与权威副本必须逐字节一致的文件（仓库 src/safe-fetch.js 是权威源）。
+// 与权威副本必须逐字节一致的文件（仓库 shared/safe-fetch.mjs 是权威源）。
 export const XHH_PLUGIN_MIRRORED_FILE = 'safe-fetch.mjs';
-export const XHH_SAFE_FETCH_SOURCE = 'src/safe-fetch.js';
+export const XHH_SAFE_FETCH_SOURCE = 'shared/safe-fetch.mjs';
 
 export const XHH_PREFLIGHT_MANIFEST_NAME = 'INSTALL-MANIFEST.json';
 export const XHH_PREFLIGHT_MANIFEST_VERSION = 1;
@@ -53,9 +53,14 @@ export const XHH_PREFLIGHT_WARNING_CODES = Object.freeze(['target-extra-module']
 export const XHH_MANIFEST_ENTRY_KEYS = Object.freeze(['sha256', 'bytes']);
 const SHA256_HEX = /^[0-9a-f]{64}$/u;
 
-// 默认权威源：由本模块位置推仓库根（plugins/xhh-quota-guard/ → ../../），不依赖运行 cwd。
+// 固定到交付布局，而不是 cwd 或插件镜像自身。
+// Basic 版插件从项目级 shared 取同一权威文件；单独安装到外部宿主后须显式提供权威源。
 export function resolveDefaultSafeFetchSource() {
-  return path.resolve(fileURLToPath(new URL('../../src/safe-fetch.js', import.meta.url)));
+  const layoutRoot = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
+  const projectRoot = path.basename(layoutRoot).toLowerCase() === 'basic'
+    ? path.dirname(layoutRoot)
+    : layoutRoot;
+  return path.join(projectRoot, XHH_SAFE_FETCH_SOURCE);
 }
 
 function sha256(buffer) {

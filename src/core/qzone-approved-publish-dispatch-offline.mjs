@@ -144,6 +144,7 @@ import { settleOfflineWrite } from './qzone-settlement-offline.mjs';
  * 映射表（写链 5 种 outcome）：
  *   · success            → settleOfflineWrite(store, id, 'success')   连续失败计数清零
  *   · unknown            → settleOfflineWrite(store, id, 'unknown')   保留配额、不计失败、不重试
+ *   · network_unavailable→ settleOfflineWrite(store, id, 'network_unavailable')  连接没建立 ⇒ 首次即暂停写
  *   · failed/not-sent/refused → **不结算**，但要留一行日志（见下），便于将来发现
  *   · blocked !== null   → **完全不结算**（请求没离开进程，不计平台失败）
  *   · 其它/缺失          → 不结算（预约阶段就拒了，没有 reservation 可结算，也没有平台失败）
@@ -169,6 +170,10 @@ export function settleApprovedWriteOutcome({ store, id, blocked, outcome, log } 
   let word;
   if (outcome === 'success') word = 'success';
   else if (outcome === 'unknown') word = 'unknown';
+  // G2: the connection was never established, so the write provably never left this host.
+  // Passed through as its OWN word (not folded into `unknown`) because the breaker treats it as
+  // an IMMEDIATE_PAUSE: folding it would make a dead gateway invisible for three whole failures.
+  else if (outcome === 'network_unavailable') word = 'network_unavailable';
   else {
     if (UNEXPECTED_WRITE_OUTCOMES.has(outcome)) {
       emitLog(log, `qq 写链出现未预期的 outcome（${String(outcome)}），本轮不结算`);
@@ -611,8 +616,12 @@ export function createQzonePublishAuthorizer({ authorizer, writePath, send, sour
     // A throw here NEVER changes the returned verdict: a sent write is never re-reported as unsent,
     // nothing is retried, and the failure rides along as `auditFailed: true`.
     if (audit !== undefined && intentRecorded) {
+      // `network_unavailable` is a SETTLEMENT word, not an audit word: the audit vocabulary is
+      // closed at success/failed/unknown/not-sent. It maps to `failed` because the transport
+      // definitively could not deliver — the same mapping `validateAuditOutcome` uses for it.
       const reported = blocked !== null ? 'not-sent'
-        : (AUDIT_RESULT_OUTCOMES.has(result?.outcome) ? result.outcome : 'unknown');
+        : (result?.outcome === 'network_unavailable' ? 'failed'
+          : (AUDIT_RESULT_OUTCOMES.has(result?.outcome) ? result.outcome : 'unknown'));
       try {
         audit.recordWrite(auditFrame, 'result', null, reported);
       } catch {

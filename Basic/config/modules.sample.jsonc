@@ -1,0 +1,58 @@
+// Sample only: copy this file to the actual modules.jsonc path for your deployment.
+// Do not overwrite an existing modules.jsonc; merge the desired entries into it.
+// The default is <basicRoot>/config/modules.jsonc. basicRoot defaults to projectRoot.
+// The root entry defaults projectRoot to the project root; the Basic entry defaults it to
+// the Basic directory. For a split <projectRoot>/Basic + <projectRoot>/Selectable layout,
+// set absolute QQ_BRIDGE_PROJECT_ROOT and QQ_BRIDGE_BASIC_ROOT on both processes as needed.
+// QQ_BRIDGE_MODULES_CONFIG can override the manifest path (absolute path required).
+// Each entry is resolved relative to selectableRoot (default <projectRoot>/Selectable).
+// Optional config paths resolve relative to selectableRoot; each module decides whether to read them.
+// These sample entries are disabled. Enable an existing id and verify its entry; do not
+// append a duplicate id. Add a new entry only when that id is absent from the actual file.
+// Restart the bridge process after changing the actual manifest; module hot reload is absent.
+{
+  "modules": [
+    {
+      "id": "diary",
+      "enabled": false,
+      "entry": "Diary/index.mjs"
+    },
+    {
+      "id": "gif",
+      "enabled": false,
+      "entry": "GIF/index.mjs"
+    },
+    {
+      "id": "new-patrol",
+      "enabled": false,
+      "entry": "New_Patrol/index.mjs"
+    },
+    {
+      "id": "old-patrol",
+      "enabled": false,
+      "entry": "Old_Patrol/index.mjs"
+    },
+    {
+      "id": "qzone",
+      "enabled": false,
+      "entry": "QZone/index.mjs"
+    },
+    {
+      "id": "tieba",
+      "enabled": false,
+      "entry": "Tieba/index.mjs"
+    },
+    {
+      "id": "web-search",
+      "enabled": false,
+      "entry": "Web_Search/index.mjs"
+    },
+    {
+      "id": "xiaoheihe",
+      "enabled": false,
+      "entry": "XiaoHeiHe/index.mjs"
+    }
+  ]
+}
+
+

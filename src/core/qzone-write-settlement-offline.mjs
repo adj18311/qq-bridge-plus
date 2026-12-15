@@ -91,6 +91,11 @@ export const SETTLEMENT_OUTCOME = Object.freeze({
   UNKNOWN: 'unknown',       // may or may not have reached the platform; never retried here
   NOT_SENT: 'not-sent',     // provably never left this process (see `reason`)
   REFUSED: 'refused',       // no reservation was taken at all (duplicate / limit / invalid)
+  // The connection was never established (ECONNREFUSED / ENETUNREACH / EHOSTUNREACH), so the
+  // request provably never reached the platform. A SEPARATE word from `unknown` on purpose:
+  // `unknown` means "may have gone out" and counts nothing, while this one is in the breaker's
+  // IMMEDIATE_PAUSE set and stops the write direction on the FIRST occurrence.
+  NETWORK_UNAVAILABLE: 'network_unavailable',
 });
 
 /**
@@ -114,7 +119,7 @@ function classify(result) {
   if (hasOk && typeof result.ok !== 'boolean') return 'unknown';
   if (hasNotSent && typeof result.notSent !== 'boolean') return 'unknown';
   if (hasUnknown && typeof result.unknown !== 'boolean') return 'unknown';
-  if (hasOutcome && !['success', 'failed', 'unknown', 'not-sent'].includes(result.outcome)) return 'unknown';
+  if (hasOutcome && !['success', 'failed', 'unknown', 'not-sent', 'network_unavailable'].includes(result.outcome)) return 'unknown';
 
   // ── 2. collect EVERY claim the answer makes, before deciding anything ───────────────
   //

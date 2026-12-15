@@ -16,6 +16,14 @@
 
 import { ROLE_INJECT_MAX_CHARS_DEFAULT } from './role-store.mjs';
 import { SLANG_RECENT_RESERVE_DEFAULT } from '../slang-learner.js';
+// 上游并入（2026-11-27）：媒体归一化层与人格卡注入节奏的默认值**一律从权威模块导入**，
+// 不在本文件复制一份字面量。理由与下面 socialV2.patrol 的相反：patrol 之所以写字面量，是因为
+// 它要在启动期多拿一个**VM 夹具按需注入的绑定**（会 ReferenceError）；这两个模块是本文件
+// 自己 import 的原生依赖，不经夹具注入，所以「从权威模块取」没有那个风险，而复制字面量的
+// 风险是实打实的：默认值漂移之后，config.json 没写的那些键的实际行为与注释说的不一样。
+// 代价是启动期多解析两个纯模块（实测各约 6~8 ms，无副作用、不 spawn、不读盘）。
+import { MEDIA_DEFAULTS } from '../media-normalize.js';
+import { ROLE_INJECT_DEFAULTS } from './role-inject.mjs';
 
 /**
  * 管理员 QQ（ownerQQ）规范化：空值 = 未设置；必须是正整数 QQ 号。
@@ -394,18 +402,41 @@ export function parseRuntimeConfig(file, configPath = 'config.json') {
   //   · quietHours=[起,止)   ⇒ 静默时段内巡逻不主动发起（默认 01:00–08:00）。
   // 深度合并一次：旧 config.json 缺这一整节时不会把默认值弄丢（与上面 tieba 同一套写法）。
   //
-  // ⚠️ 这里的默认值写成**字面量**（与 `src/tieba-lib.js` 的 `PATROL_DEFAULTS` 逐字一致），
+  // ⚠️ 这里的默认值写成**字面量**（与 `Selectable/Tieba/tieba-lib.mjs` 的 `PATROL_DEFAULTS` 逐字一致），
   // 不直接引用那个常量：入口 loadConfig() 是**启动期**就跑的，而本仓库有若干 VM 夹具按需
   // 注入模块绑定；在启动期多要一个绑定，会让这些夹具在 main() 里直接 ReferenceError。
   cfg.socialV2.patrol = {
     enabled: true,
-    // task-128：自主访问日额度默认 6，可配置 0..99（校验在 src/tieba-lib.js 的
-    // normalizePatrolConfig；新账本 src/core/tieba-patrol-ledger.mjs 也按同一范围校验）。
+    // task-128：自主访问日额度默认 6，可配置 0..99（校验在 Selectable/Tieba/tieba-lib.mjs 的
+    // normalizePatrolConfig；新账本 Selectable/Tieba/tieba-patrol-ledger.mjs 也按同一范围校验）。
     // 调整上限只影响后续放行判定，**不会清空当天已用次数**。
     dailyVisitCap: 6,
     maxPagesPerThread: 2,
     quietHours: [1, 8],
     ...((cfg.socialV2 && typeof cfg.socialV2.patrol === 'object' && !Array.isArray(cfg.socialV2.patrol)) ? cfg.socialV2.patrol : {})
+  };
+
+  // socialV2.media：**喂给模型那一路**的图片预算。三个上限分属三层，别混：
+  //   ① 抓取上限 MAX_MEDIA_BYTES（bridge.js）——有没有把原图抓下来；
+  //   ② 本节 maxModelBytes —— 归一化**之后**交给模型的单张原始字节上限（还有 3 MiB 硬顶）；
+  //   ③ 单消息图片**数量** MAX_MEDIA_COUNT 与总量预算 —— 跨图，由接线方守，本模块不做累计。
+  // 默认值全部来自 src/media-normalize.js 的 MEDIA_DEFAULTS（不是这里另编的一套）：
+  //   normalize=true          总闸。false ⇒ 原样放行（模块里对应 opts.enabled === false 短路）。
+  //   maxModelBytes=1MiB      上线起点，不是「画质最优」的已证结论；要调就调这里。
+  //   maxLongEdge=1280        长边上限（手机直出 4000×3000 缩到这个尺寸后约 150~250 KB）。
+  //   gifFrames=12 / gifTile=240  动图默认最多抽取 12 帧，按 4×3 拼成一张预览。
+  //   normalizeTimeoutMs=25000   单张 ffmpeg 调用硬超时（模块里叫 timeoutMs）。
+  // 深度合并一次：旧 config.json 缺这一整节时不会把默认值弄丢，也不会让接线方读到 undefined。
+  // 越界值不在这里收敛：media-normalize.js 的 planNormalization/planAnimation 用同一个 clampInt
+  // 夹到安全区间（maxModelBytes 还被 HARD_MAX_MODEL_BYTES 压住），只有一处判定才不会两次夹出两种结果。
+  cfg.socialV2.media = {
+    normalize: true,
+    maxModelBytes: MEDIA_DEFAULTS.maxModelBytes,
+    maxLongEdge: MEDIA_DEFAULTS.maxLongEdge,
+    gifFrames: MEDIA_DEFAULTS.gifFrames,
+    gifTile: MEDIA_DEFAULTS.gifTile,
+    normalizeTimeoutMs: MEDIA_DEFAULTS.timeoutMs,
+    ...((cfg.socialV2 && typeof cfg.socialV2.media === 'object' && !Array.isArray(cfg.socialV2.media)) ? cfg.socialV2.media : {})
   };
 
   // DSH 0.1.7 起 launch token 是**每进程现生成的 32 字节随机数，只存在内存里**，
@@ -438,7 +469,24 @@ export function parseRuntimeConfig(file, configPath = 'config.json') {
   }
 
   // 人格卡注入上限（字符）。历史硬编码 6000，现在可配：每条约 4~6k token 的成本护栏。
-  cfg.role = { maxInjectChars: ROLE_INJECT_MAX_CHARS_DEFAULT, ...(file.role ?? {}) };
+  //
+  // 上游并入（2026-11-27）新增两个「注入节奏」键，默认值取自 src/core/role-inject.mjs 的
+  // ROLE_INJECT_DEFAULTS（与上游 bridge.js 同名同值）：
+  //   injectEveryNWakes=4       每 4 次**被接受**的唤醒注入一次整张角色卡，其余唤醒只给一行提醒。
+  //                             语义是「第 1 次（首次）全量，之后每满 4 次被接受的唤醒再全量一次」
+  //                             ⇒ 全量发生在第 1、5、9、13… 次。0 与 1 都等价「每次都全量」。
+  //                             计数只在投递被接受后推进；失败/未接受不消耗次数。
+  //   injectDedupeWindowMs=8000 去重兜底窗口：调用方给不出 wakeId 时，8 秒内的重复构建算同一次唤醒
+  //                             （给得出 wakeId 就按 wakeId 判，与时间无关）。
+  // 两个键在这里**原样保留**、不做收敛，收敛只发生在 role-inject.mjs 的 normalizeRoleInjectConfig
+  // （非有限值回落默认、every 向下取整且不小于 1、dedupe 不小于 0）——与 maxInjectChars 同理：
+  // 配置面保存用户原值，运行期只有一处判定，避免「配置里写 0 被悄悄改成 4」这类不可见行为。
+  cfg.role = {
+    maxInjectChars: ROLE_INJECT_MAX_CHARS_DEFAULT,
+    injectEveryNWakes: ROLE_INJECT_DEFAULTS.injectEveryNWakes,
+    injectDedupeWindowMs: ROLE_INJECT_DEFAULTS.injectDedupeWindowMs,
+    ...(file.role ?? {})
+  };
   const roleInjectMaxChars = applyRoleInjectLimit(cfg.role.maxInjectChars);
   if (roleInjectMaxChars !== cfg.role.maxInjectChars) {
     addWarning(
