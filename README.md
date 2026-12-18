@@ -188,6 +188,13 @@ node .\scripts\setup-dsh.mjs --project-root $P --basic-root $B --runtime-dir $R 
 
 ## Linux：装法
 
+> [!IMPORTANT]
+> **Linux 低配部署参考**
+>
+> 有用户在一台 **2 核 4 GB** 的旧电脑上实测，Linux 版运行稳定。该机 CPU 动态加速频率为 1.9 GHz，内存为 DDR3-1600。另有用户提到的 **3 核 3 GB** 服务器配置尚待实测。
+>
+> 如果 DSH Web、NapCat 和桥接在同一台机器上运行，选配时请计入三者的内存占用。启用小黑盒还需为浏览器预留内存。
+
 Linux 包使用**单根目录**，解压后直接在 `package.json` 所在目录操作。已有部署先看包内 `docs/UPGRADE.md`。DSH Web、NapCat 和 Node.js 运行环境需自行准备。
 
 **1. 校验并初始化。** 用运行服务的普通用户执行，先确认校验全部通过。
