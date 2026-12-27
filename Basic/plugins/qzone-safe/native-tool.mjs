@@ -282,14 +282,14 @@ export async function applyQzoneNativeTools(ctx, { dispatch, defineTool, diagnos
   };
 }
 
-// Keep this check in sync with the two ranges in package.json. The original
-// range admits pre-releases of 0.2.2 only; RC.2 is one exact exception.
+// Match engines.dsh and the dsh-tools peer resolved by the host loader.
+const SUPPORTED_030_RELEASES = new Set(['rc.2', 'rc.3', 'rc.5']);
 function supportsToolsVersion(version) {
   if (typeof version !== 'string' || version.length > 256) return false;
   const parsed = /^0\.(2|3)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
   if (!parsed) return false;
   const [, minor, patch, prerelease] = parsed;
-  if (minor === '3') return patch === '0' && prerelease === 'rc.2';
+  if (minor === '3') return patch === '0' && SUPPORTED_030_RELEASES.has(prerelease);
   if (!Number.isSafeInteger(Number(patch)) || Number(patch) < 2) return false;
   if (prerelease === undefined) return true;
   return patch === '2' && !prerelease.split('.').some(id => /^0\d+$/.test(id));

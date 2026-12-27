@@ -63,6 +63,10 @@ export function sensitiveTextForms(value) {
 
 const BASE_SENSITIVE_RE = /((?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>|]+|\\\\[^\\\s"'<>|]+\\[^\s"'<>|]+|(?<![A-Za-z0-9])(?:\/home\/|\/Users\/|\/etc\/|\/var\/|\/root\/)[^\s"'<>|]*|(?:token|密码|密钥|口令|password|passwd|secret|api[_-]?key|authorization|bearer|access[_-]?key|credential)["']?(?:\s*(?:[:=：]|是|为)\s*["']?[^\s，。；、"']{3,}|\s+[A-Za-z0-9_\-./]{3,}))/i;
 
+// 仅用于宿主管理的聊天回复。必须是完整的中文释义、提问或拒绝透露，
+// 不能含实际取值、引号、冒号、等号或追加的第二句。其他调用保持原判定。
+const CLOSED_CHAT_STATEMENT = /^(?:token|密码|口令|令牌)(?:是|为)(?:(?:什么|啥)(?:意思|东西)?|(?:一个|一种)?(?:技术)?(?:术语|概念|名词)|(?:用来|用于)(?:验证身份|身份验证|认证|鉴权|登录)的?|(?:不能|不得|不方便|不宜|不该|不会|不可以|不)(?:在群里)?(?:说|告诉|公开|透露|分享|外传|转述|讲|发)(?:给?[你他她]们?)?的?)[哦呀啊呢吗]?[。？！?!]?$/iu;
+
 /**
  * 结构化敏感判定：`.test()` 会先归一化再匹配（伪装形态也能命中）。
  *
@@ -71,7 +75,8 @@ const BASE_SENSITIVE_RE = /((?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>|]+|\\\\[^\\\s
  * 动态补 `g` 做替换。
  */
 export const SENSITIVE_RE = new class StructuredSensitiveRegExp extends RegExp {
-  test(value) {
+  test(value, managedReply = false) {
+    if (managedReply === true && CLOSED_CHAT_STATEMENT.test(String(value).normalize('NFKC').replace(/[\t \u3000]/gu, ''))) return false;
     return sensitiveTextForms(value).some((form) => BASE_SENSITIVE_RE.test(form));
   }
 }(BASE_SENSITIVE_RE.source, BASE_SENSITIVE_RE.flags);

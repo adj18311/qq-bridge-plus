@@ -187,8 +187,8 @@ export function createPatrolBlock(ctx) {
     // adapter.limitOf 逐次传给账本，所以改上限不会清空当天 used，也不需要重建账本。
     const cap = tiebaPatrolDailyCap();
     let gate;
-    if (!config.backgroundPatrolEnabled()) {
-      // 未启用后台巡逻且 New_Patrol 未就绪时，使用 socialV2.patrol 的旧 gate。
+    if (config.persistentQuota !== true && !config.backgroundPatrolEnabled()) {
+      // 兼容尚未提供持久额度契约、且未启用后台巡逻的旧宿主。
       // direct=true 仅跳过自主访问开关和静默时段，仍检查并占用日额度。
       // 旧 gate 的 config 是快照，需每次按「config + 控制台工具开关」重新 configure。
       const legacyGate = legacyTiebaPatrolGate();

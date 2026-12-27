@@ -46,6 +46,8 @@ export function discoverDshAsar(options = {}) {
       if (typeof executable !== 'string' || executable === '') continue;
       const candidate = path.join(path.dirname(executable), 'resources', 'app.asar');
       if (exists(candidate)) return candidate;
+      const unpacked = path.join(path.dirname(candidate), 'app');
+      if (exists(path.join(unpacked, 'dsh', 'package.json'))) return unpacked;
     }
   }
   return null;
@@ -127,6 +129,19 @@ export function visitDshAsarSources(archive, visit) {
 export function readDshAsarEntry(archive, entryPath) {
   const parts = String(entryPath).split('/').filter(Boolean);
   try {
+    // Some Desktop installations keep the active runtime in resources/app.
+    // Inspect that tree directly, never pick an archived backup by version.
+    if (fs.statSync(archive).isDirectory()) {
+      const root = fs.realpathSync(archive);
+      const target = path.join(root, ...parts);
+      if (!fs.existsSync(target)) return null;
+      const file = fs.realpathSync(target);
+      const rel = path.relative(root, file);
+      if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
+        throw new Error('entry outside Desktop runtime');
+      }
+      return fs.statSync(file).isFile() ? fs.readFileSync(file, 'utf8') : null;
+    }
     return openAsar(archive, (context) => {
       let entry = context.tree;
       for (const part of parts) {

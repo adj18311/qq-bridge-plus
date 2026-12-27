@@ -1,4 +1,4 @@
-QZone installation file coverage for the 1.2.1 offline candidate
+QZone installation file coverage for the 1.2.2 offline release
 
 Paths start at the distribution root. SHA-256 values are recorded in the adjacent CSV files.
 All files in each plug-in directory are starting points (line 1). The scanner follows literal relative

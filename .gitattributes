@@ -14,7 +14,9 @@
 # 注意：r3-bridge.js / r3-mcp.js 被 git 判为二进制（i/-text），本规则不会碰它们。
 *.js text eol=lf
 
-# 1.2.1 的离线校验按发行文件原始字节计算。保留各文件的原始换行，包括批处理的 CRLF。
+# 仓库的离线校验按发行文件原始字节计算。保留各文件的原始换行，包括批处理的 CRLF。
+/.npmrc -text !eol
+/lab/** -text !eol
 /Basic/** -text !eol
 /Selectable/** -text !eol
 /assets/** -text !eol

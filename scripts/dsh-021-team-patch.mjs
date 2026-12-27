@@ -1,4 +1,4 @@
-// Windows desktop: choose one verified Team adapter. Keep the legacy file
+// Choose a verified Team adapter before editing the profile. Keep the legacy file
 // name for setup/import compatibility. Merge in memory before the combined
 // MCP/profile write. A managed upgrade must never replace user Team config.
 import { isDeepStrictEqual } from 'node:util';
@@ -85,7 +85,9 @@ function envEnabled(env, name) {
 
 // Version enables a candidate adapter, not deployment. The ASAR package and
 // plugin file are checked separately before any profile change.
-const RC2 = '0.3.0-rc.2';
+// Keep the existing managed ID / filter filename on upgrades. The official
+// rc.2, rc.3 and rc.5 Team entries have the same API. Never infer a range.
+const RC_TEAM = /^0\.3\.0-rc\.?[235]$/;
 const LEGACY_PACKAGE = '@deepseek-ai/dsh-experimental-tool-agent-team';
 const RC2_PACKAGE = '@deepseek-ai/dsh-tool-agent-team';
 const BLOCKED = (reason) => ({ deploy: false, blocked: true, forced: false, reason });
@@ -97,7 +99,7 @@ export function planTeamPatchDeployment({ versionInfo, archive, env = process.en
   if (/^0\.(?:1\.(?:[7-9]|[1-9]\d+)|2\.0)(?:[-+].*)?$/.test(version)) {
     return { deploy: false, forced: false, version, reason: 'DSH ' + version + ' 早于此 Team 适配' };
   }
-  const rc2 = version === RC2;
+  const rc2 = RC_TEAM.test(version);
   if (!rc2 && !/^0\.2\.[12](?:[-+].*)?$/.test(version)) return BLOCKED('未支持的 DSH Team 版本 ' + version);
   if (envEnabled(env, SKIP_ENV) || envEnabled(env, FORCE_ENV)) {
     return BLOCKED('不允许跳过或强制覆盖 Team 适配；请取消 ' + SKIP_ENV + ' 和 ' + FORCE_ENV);
@@ -114,6 +116,11 @@ function checkAdapter(plan, fragmentFile) {
   const meta = JSON.parse(readDshAsarEntry(plan.archive, base + 'package.json') ?? 'null');
   if (meta?.name !== plan.packageName || meta.version !== plan.version) {
     throw new Error('Team 适配：缺包或身份不符，需要 ' + plan.packageName + '@' + plan.version);
+  }
+  if (!plan.webHost && plan.adapter === 'rc2' &&
+      (meta.main?.replace(/^\.\//, '') !== 'lib/index.js' ||
+       !readDshAsarEntry(plan.archive, base + 'lib/index.js')?.trim())) {
+    throw new Error('Team 适配：桌面端原生插件入口缺失或不匹配');
   }
   const file = plan.adapter === 'rc2'
     ? path.join(path.dirname(fragmentFile), 'dsh-030rc2-team.patch.yml') : fragmentFile;

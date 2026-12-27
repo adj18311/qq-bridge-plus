@@ -1,6 +1,6 @@
 // 联网搜索（MCP `web_search` 的实现）。
 //
-// 设计目标：**优先复用 DSH 原本的联网搜索能力**，而不是自己抓 Bing 的搜索结果页。
+// 默认 auto 先用 DeepSeek。显式 free-search 只用已安装插件的免密钥网页引擎。
 //
 // DSH 的 `web_search` 工具背后是 `@deepseek-ai/dsh-web-search-deepseek`：
 // 向 DeepSeek 的 Anthropic 兼容 Messages 端点发一次带 `web_search_20250305`
@@ -69,7 +69,7 @@ export function loadSearchConfig(root = process.cwd(), configFile) {
     file = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   } catch {}
   const raw = file?.webSearch && typeof file.webSearch === 'object' && !Array.isArray(file.webSearch) ? file.webSearch : {};
-  const provider = raw.provider === 'deepseek' || raw.provider === 'bing' ? raw.provider : 'auto';
+  const provider = ['deepseek', 'bing', 'free-search'].includes(raw.provider) ? raw.provider : 'auto';
   return {
     ...defaultConfig,
     provider,
@@ -507,7 +507,7 @@ export function clearSearchCache() {
 
 /**
  * 统一入口：按配置选择 provider；`auto` 先试 DeepSeek（与 DSH 同源），失败回退 Bing。
- * @returns {{query:string, provider:'deepseek'|'bing', results:object[], fallbackFrom?:string, status?:'unavailable', note?:string}}
+ * @returns {{query:string, provider:'deepseek'|'bing'|'free-search', engine?:string, results:object[], fallbackFrom?:string, status?:'unavailable', note?:string}}
  */
 export async function webSearch(query, options = {}) {
   const q = String(query ?? '').trim();
@@ -535,9 +535,14 @@ export async function webSearch(query, options = {}) {
   };
   const wanted = options.provider ?? config.provider;
   const configIdentity = options.configFile ?? options.root ?? '';
-  const cacheKey = `${configIdentity}|${wanted}|${q}|${config.maxResults}`;
+  // Resolve the current policy before checking the cache so disabling the
+  // plugin or changing an engine/domain rule takes effect on the next request.
+  const free = wanted === 'free-search' ? await import('./free-search.mjs') : null;
+  const plan = free?.freeSearchPlan(resolveDshHome(), q);
+  const ttl = plan?.cacheMs ?? CACHE_TTL_MS;
+  const cacheKey = JSON.stringify([configIdentity, wanted, q, config.maxResults, plan]);
   const cached = cache.get(cacheKey);
-  if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.value;
+  if (ttl && cached && Date.now() - cached.at < ttl) return cached.value;
 
   const attemptDeepSeek = async () => {
     const results = await deps.deepseekSearch(q, config);
@@ -549,7 +554,22 @@ export async function webSearch(query, options = {}) {
   };
 
   let value;
-  if (wanted === 'deepseek') {
+  if (free) {
+    const { engine, sources } = await free.runFreeSearch(plan, q, config, options.basicRoot);
+    const seen = new Set();
+    const results = [];
+    for (const source of sources) {
+      const url = normalizeSearchUrl(source.url);
+      if (!url || seen.has(url) || url.length > 2048) continue;
+      seen.add(url);
+      const title = String(source.title || url).trim().slice(0, 200);
+      const snippet = String(source.snippet ?? '').trim().slice(0, 500);
+      results.push({ title, url, ...(snippet ? { snippet } : {}) });
+      if (results.length >= config.maxResults) break;
+    }
+    if (!results.length) throw new Error('Free Search 未返回有效网页链接。');
+    value = { query: q, provider: 'free-search', engine, results };
+  } else if (wanted === 'deepseek') {
     value = await attemptDeepSeek();
   } else if (wanted === 'bing') {
     value = await attemptBing();
@@ -581,6 +601,7 @@ export async function webSearch(query, options = {}) {
     if (value.status === 'unavailable') return value;
     return { ...value, note: [value.note, '没有搜到结果（可换个说法/加限定词；仍为空就不要再重复搜索）'].filter(Boolean).join('；') };
   }
+  if (!ttl) return value;
   cache.set(cacheKey, { at: Date.now(), value });
   if (cache.size > CACHE_MAX_ENTRIES) {
     for (const key of [...cache.keys()].slice(0, cache.size - CACHE_MAX_ENTRIES)) cache.delete(key);

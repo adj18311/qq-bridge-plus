@@ -14,12 +14,11 @@
 - Tieba：[Selectable/Tieba/readme.md](../Selectable/Tieba/readme.md)
 - Web_Search：[Selectable/Web_Search/readme.md](../Selectable/Web_Search/readme.md)
 - XiaoHeiHe：[Selectable/XiaoHeiHe/readme.md](../Selectable/XiaoHeiHe/readme.md)
+- SuperMemory：[记忆、交叉读取与会话接管](../Selectable/SuperMemory/README.md)
 
 ## SnowLuma
 
-源码仓库仅保留 SnowLuma 的 EULA 和隐私说明。使用仓库源码时请自行准备 OneBot v11 服务。
-
-Windows 发布包中，SnowLuma 2.3.4 的原版文件位于 `Basic/snowluma2.3.4/`，目录内保留其启动器、依赖、EULA 和隐私说明。启动器使用相对路径，运行时应以该目录作为当前工作目录。该目录附带 `node.exe`；在 Windows 命令提示符下以该目录为工作目录时，启动器的 `node` 命令通常会先找到它。所使用的 Node 版本须满足同目录 `check-node-version.cjs` 的要求。运行配置和账号数据由实际使用环境管理，不包含在本包中。 独立许可文件的情况见[随包记录](../THIRD-PARTY.md)。
+SnowLuma 2.3.4 的原版文件位于 `Basic/snowluma2.3.4/`，目录内保留其启动器、依赖、EULA 和隐私说明。启动器使用相对路径，运行时应以该目录作为当前工作目录。该目录附带 `node.exe`；在 Windows 命令提示符下以该目录为工作目录时，启动器的 `node` 命令通常会先找到它。所使用的 Node 版本须满足同目录 `check-node-version.cjs` 的要求。运行配置和账号数据由实际使用环境管理，不包含在本包中。
 
 桥接的 `snowluma.homeDir` 和 `snowluma.launcherPath` 可分别指向实际 SnowLuma 目录及其 `launcher.bat`；`httpUrl` 和 `wsUrl` 应与该实例启用的 OneBot 端点一致。桥接也可能读取 `SNOWLUMA_HOME`、`SNOWLUMA_HTTP_URL` 和 `SNOWLUMA_TOKEN` 等环境变量，部署时请检查它们是否指向同一实例。不要将账号密码或令牌写入示例文件。
 

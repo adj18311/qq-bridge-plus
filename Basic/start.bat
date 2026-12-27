@@ -3,7 +3,12 @@ chcp 65001 >nul
 setlocal
 for %%I in ("%~dp0..") do set "QQ_BRIDGE_PROJECT_ROOT=%%~fI"
 for %%I in ("%~dp0.") do set "QQ_BRIDGE_BASIC_ROOT=%%~fI"
-cd /d "%QQ_BRIDGE_PROJECT_ROOT%"
+cd /d "%QQ_BRIDGE_PROJECT_ROOT%" || exit /b 1
+rem Local installation only. Keep explicit data paths isolated.
+if not defined QQ_BRIDGE_DIARY_ROOT if not defined QQ_BRIDGE_DIARY_STATE_DIR if not defined QQ_BRIDGE_CONFIG_FILE if not defined QQ_BRIDGE_STATE_DIR (
+  set "QQ_BRIDGE_DIARY_ROOT=%CD%"
+  set "QQ_BRIDGE_DIARY_STATE_DIR=%CD%\state"
+)
 rem Harden state/ ACLs (Windows needs WRITE_DAC; the directory owner normally has it,
 rem so no UAC prompt in the usual case). This NEVER blocks startup: if it cannot get
 rem permission it prints a copy-pasteable command and exits 0.

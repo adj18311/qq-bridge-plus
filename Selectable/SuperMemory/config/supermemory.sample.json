@@ -1,0 +1,18 @@
+{
+  "enabled": false,
+  "botQQ": "",
+  "every": 5,
+  "keep": 5,
+  "crossReadEvery": 6,
+  "takeoverEnabled": true,
+  "crossReadEnabled": true,
+  "specialMaxBytes": 1000000,
+  "takeoverTail": 4,
+  "replacementTail": 4,
+  "logRetentionDays": 7,
+  "takeoverLimit": 1,
+  "replacementTimeoutMs": 120000,
+  "desktopTimeoutMs": 12000,
+  "startupGraceMs": 500,
+  "tail": 4
+}

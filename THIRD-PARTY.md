@@ -1,13 +1,12 @@
 # 第三方组件与随包材料
 
-本页记录 Windows 发布包的内容与来源。Git 仓库保留 SnowLuma 协议及隐私说明，网关运行时由使用者另行准备。桥接使用的 MIT 许可见根目录 [LICENSE](LICENSE)。各组件的条款以各自原始许可和相关授权为准。本页不授予额外的使用或再分发权利。
+本页列出随包组件及其来源。桥接项目的 MIT 许可见根目录 [LICENSE](LICENSE)。
 
 ## SnowLuma
 
-- `Basic/snowluma2.3.4/` 保留 [SnowLuma](https://github.com/SnowLuma/SnowLuma) 2.3.4 win32-x64 原始发行物的 71 个文件，未改动原版内容。请阅读 [EULA.md](Basic/snowluma2.3.4/EULA.md) 与 [PRIVACY.md](Basic/snowluma2.3.4/PRIVACY.md)。内含原版启动器、运行时、原生组件及其附属文件。相关限制请特别查阅原文第 2 节和第 5 节。
-- 原版 EULA 引用了独立的 `LICENSE`。所核对的 2.3.4 原版压缩包没有该独立文件。保留[上游项目许可入口](https://github.com/SnowLuma/SnowLuma/blob/main/LICENSE)供核对，当前上游页面的版本可能与本包不同。
-- `@snowluma/sdk` 与 `@snowluma/mcp` 1.14.20 原始 npm 归档的元数据均声明 `SEE LICENSE IN LICENSE`。核查两个归档内的文件目录，未发现所指独立文件。不能将桥接的 MIT 条款或运行程序的 EULA 当作缺失的 npm 许可原文。进一步公开分发前，请向上游核对相应版本的适用材料。
-- 两个 npm 归档在包内均保持原始字节。随附安装器会在本机解包后的 npm 依赖中为缺少扩展名的相对导入补足扩展名。该兼容处理不会修改 Basic 内的原版 SnowLuma 发行文件。
+- [SnowLuma](https://github.com/SnowLuma/SnowLuma) 2.3.4 win32-x64 位于 `Basic/snowluma2.3.4/`，包含启动器、运行时、原生组件及附属文件。
+- [使用协议](Basic/snowluma2.3.4/EULA.md) · [隐私说明](Basic/snowluma2.3.4/PRIVACY.md) · [上游许可](https://github.com/SnowLuma/SnowLuma/blob/main/LICENSE)
+- 桥接客户端另用 `@snowluma/sdk` 和 `@snowluma/mcp` 1.14.20。安装器会给本机 `node_modules` 中这两个依赖的相对导入补齐缺少的文件扩展名。
 
 ## 客户端与外部工具
 

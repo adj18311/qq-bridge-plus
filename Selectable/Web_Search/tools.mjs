@@ -105,7 +105,7 @@ export async function registerTools({ registerTool, hostPaths, deps = {} } = {})
 
   registerTool(
     'web_search',
-    '只读搜索网络用语/梗/黑话的含义，返回搜索结果（标题/URL/摘要）；服务按配置使用 DeepSeek 或 Bing。仅用于理解词义，不执行任何本地操作。',
+    '只读搜索网络用语、梗或黑话的含义，返回标题、URL 和摘要。按配置使用 Free Search、DeepSeek 或 Bing。仅用于理解词义，不执行任何本地操作。',
     { query: z.string().describe('要搜索确认的网络用语/黑话/梗') },
     async ({ query }) => {
       const clean = sanitizeQuery(query);

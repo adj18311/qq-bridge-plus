@@ -23,6 +23,7 @@ import { z } from 'zod';
 import { SENSITIVE_RE } from './sensitive.js';
 import { serializeModelData } from './qq-model-view.js';
 import { longWaitFetch, longWaitBudget } from './long-wait-http.js';
+import { loadSuperMemoryRegistrar } from '../../shared/core/supermemory-bridge-adapter.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 /**
@@ -55,6 +56,7 @@ const CONFIG_FILE = HOST_PATHS.configFile ?? path.join(HOST_PATHS.projectRoot, '
 const STATE_DIR = HOST_PATHS.stateDir ?? path.join(HOST_PATHS.projectRoot, 'state');
 const SELECTABLE_ROOT = HOST_PATHS.selectableRoot;
 const MODULES_FILE = HOST_PATHS.modulesFile;
+const superMemoryPath = '/api/socialV2/session-memory';
 
 function loadConfig() {
   try {
@@ -194,12 +196,14 @@ async function agentApi(path, init = {}) {
   // 令牌本身仍然只在真有时才发：/api/status 的模式探测（legacyReadToolAllowed）本来就是
   // 无令牌调用，桥接对它单独放行并按最小对象返回。
   headers['x-agent-call'] = '1';
-  const request = path === '/api/socialV2/wait' ? longWaitFetch : fetch;
+  const isLongWait = path === '/api/socialV2/wait'
+    || (typeof superMemoryPath === 'string' && path === superMemoryPath && timeoutMs > 30000);
+  const request = isLongWait ? longWaitFetch : fetch;
   const deadline = AbortSignal.timeout(timeoutMs);
   const requestInit = { ...rest, headers, signal: signal ? AbortSignal.any([signal, deadline]) : deadline };
   // 只在长等待路径上补预算：这条分支同时保证 `longWaitFetch` 不会在非等待调用里被求值
   // （测试夹具用 vm 跑本文件时会剥掉 import，那个标识符在沙箱里不存在）。
-  if (path === '/api/socialV2/wait') requestInit.timeoutMs = timeoutMs;
+  if (isLongWait) requestInit.timeoutMs = timeoutMs;
   const res = await request(`${agentApiBase()}${path}`, requestInit);
   let body = null;
   try { body = await res.json(); } catch { body = null; }
@@ -295,9 +299,16 @@ const TOOL_CONFIG_FLAGS = {
   qq_diary_delete: 'diary',
 };
 const disabledTools = [];
+const dedicatedMemory = typeof process !== 'undefined' && process.argv?.includes('--session-memory') === true;
+const registerRuntimeTools = dedicatedMemory
+  ? await loadSuperMemoryRegistrar(loadModulesConfigModule.loadToolRegistrars, HOST_PATHS, agentApi) : null;
 {
   const registerTool = server.tool.bind(server);
+  const replay = false;
+  const managed = !replay && typeof process !== 'undefined' && process.argv?.includes('--session-memory');
+  if (managed) registerRuntimeTools?.(server, agentApi, cfg.socialV2?.tools);
   server.tool = (name, ...rest) => {
+    if (replay || managed) return undefined;
     const flag = TOOL_CONFIG_FLAGS[name];
     if (flag && cfg.socialV2?.tools?.[flag] === false) {
       disabledTools.push(`${name}(${flag})`);
@@ -1372,7 +1383,7 @@ function redactDiag(error) {
  *   · 某个模块注册抛错 → 只影响该模块，其余模块照常发布；
  *   · 都不影响基础 MCP server 本身启动。
  */
-{
+if (!dedicatedMemory) {
   let registrars = [];
   let diags = [];
   try {
@@ -1384,7 +1395,8 @@ function redactDiag(error) {
       selectableRoot: SELECTABLE_ROOT,
       file: MODULES_FILE,
       projectRoot: HOST_PATHS.projectRoot,
-      basicRoot: HOST_PATHS.basicRoot
+      basicRoot: HOST_PATHS.basicRoot,
+      basicSuperMemory: cfg.superMemory?.enabled === true
     }));
   } catch (error) {
     diags = [{ kind: 'assembler-unavailable', reason: redactDiag(error) }];
@@ -1410,6 +1422,7 @@ function redactDiag(error) {
           }
         });
       }
+      if (entry.moduleId === 'super-memory') registerContext.flags = cfg.socialV2?.tools;
       const names = entry.register(registerContext);
       if (Array.isArray(names) && names.length === 0) {
         process.stderr.write(`[mcp] 模块 ${entry.moduleId} 未注册任何工具（不视为错误，但需核查）\n`);

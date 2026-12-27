@@ -20,6 +20,27 @@ import { discoverDshAsar } from './dsh-asar.mjs';
 
 export const DEFAULT_INSTALL_TIMEOUT_MS = 120_000;
 
+// Use the very same executable as plugin install. A stale DSH_CLI must not
+// install with one Desktop release against another release's profile plan.
+export function checkDshCliVersion(cliPath, expected, env = process.env) {
+  const win = process.platform === 'win32';
+  const result = spawnSync(win ? env.ComSpec || env.COMSPEC || 'cmd.exe' : cliPath,
+    win ? ['/d', '/v:off', '/s', '/c', '""%QQ_BRIDGE_CHECK_CLI%" --version"'] : ['--version'],
+    { encoding: 'utf8', timeout: 15000, windowsHide: true, windowsVerbatimArguments: win,
+      env: win ? { ...env, QQ_BRIDGE_CHECK_CLI: cliPath } : env });
+  const normalize = v => String(v || '').trim().replace(/^v/, '').replace(/-rc(\d+)$/, '-rc.$1');
+  if (result.error || result.status !== 0 || normalize(result.stdout) !== normalize(expected)) {
+    throw new Error('DSH CLI 无法运行或与宿主版本不一致，请核对 DSH_CLI 和宿主 ' + expected);
+  }
+}
+
+export function checkWebPackageManager(env = process.env) {
+  const result = spawnSync('pnpm', ['--version'], { env, encoding: 'utf8', timeout: 15000, windowsHide: true });
+  if (result.error || result.status !== 0) {
+    throw new Error('DSH Web 安装插件需要 pnpm，请先在同一终端确认 pnpm --version 能正常运行');
+  }
+}
+
 // Windows 上 Node 不能直接 spawn .cmd/.bat（CVE-2024-27980 起会 EINVAL），
 // 必须借 cmd.exe；DSH Desktop 自带的是 dsh.cmd shim，.exe 也接受。
 const WIN_CLI_NAMES = ['dsh.cmd', 'dsh.exe'];
@@ -264,7 +285,7 @@ export function tailLines(text, limit = 8) {
 
 /**
  * 生成 setup 要打印的结论行：成功一行；失败含 stderr 尾部与明确处置。
- * 两级链接兜底始终存在，所以失败也只降级为提示，不阻断安装。
+ * 两级链接不能证明 CLI 安装完成。由调用方根据 outcome.ok 决定退出码。
  */
 export function formatDshPluginInstallReport(outcome, { kind = 'unknown', profile = '', tailLimit = 8 } = {}) {
   if (outcome.ok) return [`dsh CLI 物化完成（来源=${kind}）`];
@@ -282,8 +303,7 @@ export function formatDshPluginInstallReport(outcome, { kind = 'unknown', profil
     for (const line of tail) lines.push(`  | ${line}`);
   }
   lines.push(
-    `已用两级链接兜底（插件目录 + profile node_modules），DSH bundle 仍可解析；`
-    + `若 DSH 启动报 bundle 解析失败，先按上面的 CLI 输出排查，或设置 DSH_CLI 指向可用的 dsh.cmd 后重跑本脚本`
+    `目录链接已创建，但未确认插件可用。请检查 DSH_CLI、包管理器和上方错误`
     + `${profile ? `（profile=${profile}）` : ''}。`,
   );
   return lines;

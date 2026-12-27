@@ -3,7 +3,7 @@
  *
  * 边界与安全约束：
  *  · 本模块不拥有「运行期人格注入」逻辑；注入上限始终由调用方持有，模块每次通过
- *    `getInjectLimit()` 读取当前值，不在工厂创建时复制可变全局。默认 6000。
+ *    `getInjectLimit()` 读取当前值，不在工厂创建时复制可变全局。默认 9000。
  *  · 人格名会直接拼进文件路径，因此写入/删除等入口必须先经过 `validateRoleName()`。
  *    `sanitizeRoleName()` 只保留中文 / 字母 / 数字 / 下划线 / 横线，路径分隔符、
  *    点号等都会被剥掉；保留名与 Windows 设备名（`CON`、`COM1`…）直接拒绝，
@@ -19,7 +19,7 @@ import { atomicWriteText } from './json-store.mjs';
 
 export const ROLE_NAME_MAX = 40;
 export const ROLE_CONTENT_MAX_BYTES = 64 * 1024;
-export const ROLE_INJECT_MAX_CHARS_DEFAULT = 6000;
+export const ROLE_INJECT_MAX_CHARS_DEFAULT = 9000;
 
 // README 是人格目录的说明文件，不是人格卡；按原名精确排除（大小写敏感，与历史行为一致）。
 const ROLE_RESERVED_NAMES = new Set(['README']);

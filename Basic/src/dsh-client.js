@@ -968,7 +968,15 @@ export class NodeApiClient extends AbstractApiClient {
     if (this._muxSendOpen) this._muxSendOpen(sid);
   }
 
-  async *_remoteMuxGenerator(signal, onOpen) {
+  // Short-lived, read-only subscription for a single resident snapshot.
+  // Do not install a process-wide callback, join $events or replay the
+  // existing live bridge's follows.
+  openSnapshotStream(sessionId, signal) {
+    if (typeof sessionId !== 'string' || !sessionId.trim()) throw Error('SNAPSHOT_SESSION_REQUIRED');
+    return this._remoteMuxGenerator(signal, undefined, sessionId);
+  }
+
+  async *_remoteMuxGenerator(signal, onOpen, snapshotSession) {
     const own = signal === undefined ? new AbortController() : undefined;
     const sig = signal ?? own.signal;
     sig.throwIfAborted();
@@ -996,7 +1004,7 @@ export class NodeApiClient extends AbstractApiClient {
       ended = true;
       if (this._muxSendOpen === sendOpen) this._muxSendOpen = null;
       // 连接断开（含鉴权失败/DSH 重启）时丢弃旧 Cookie，重连会重新 token exchange。
-      if (!sig.aborted) this.invalidateAuth();
+      if (!snapshotSession && !sig.aborted) this.invalidateAuth();
       enqueue({ kind: 'end' });
     };
     const sendOpen = (sessionId) => {
@@ -1022,7 +1030,7 @@ export class NodeApiClient extends AbstractApiClient {
           }
         }));
       } catch (error) {
-        console.error('[dsh-client] failed to open session/follow:', error?.message ?? error);
+        if (!snapshotSession) console.error('[dsh-client] failed to open session/follow:', error?.message ?? error);
         // 发送失败时不能把该会话永久记为已订阅；结束传输，让上层重连并重放。
         sessionToStream.delete(sessionId);
         streamToSession.delete(streamId);
@@ -1050,6 +1058,10 @@ export class NodeApiClient extends AbstractApiClient {
     const handleOpen = () => {
       if (ended || sig.aborted) return;
       socketOpen = true;
+      if (snapshotSession) {
+        sendOpen(snapshotSession);
+        return;
+      }
       this._muxSendOpen = sendOpen;
       // 重放**全部**期望 follow（跨重连保留），而不只是本次连接排队的那些。
       // 少了这一步，DSH 一重启，所有已存在的 QQ 会话就会静默失联。
@@ -1064,6 +1076,7 @@ export class NodeApiClient extends AbstractApiClient {
         msg = JSON.parse(event.data);
         if (!msg || typeof msg.type !== 'string' || typeof msg.streamId !== 'string') throw new Error('unexpected remote stream frame');
       } catch (error) {
+        if (snapshotSession) return endStream();
         console.error('[dsh-client] dropping malformed remote.mux frame:', error?.message ?? error);
         return;
       }
@@ -1132,6 +1145,7 @@ export class NodeApiClient extends AbstractApiClient {
         }
         // 其余 snapshot 之外的帧（assistant-stream 等）当前桥接不需要，保持忽略。
       } else if (msg.type === 'end') {
+        if (snapshotSession && sessionId === snapshotSession) return endStream();
         if (isEventStream) {
           eventStreamId = null;
           eventClientId = null;
@@ -1155,6 +1169,7 @@ export class NodeApiClient extends AbstractApiClient {
           }
         }
       } else if (msg.type === 'error') {
+        if (snapshotSession && sessionId === snapshotSession) return endStream();
         if (isEventStream) {
           console.error('[dsh-client] $events stream failed:', msg.error?.code || 'unknown error');
           eventStreamId = null;

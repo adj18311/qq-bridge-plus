@@ -148,3 +148,39 @@ test-out-t3.txt
 # Per-install module settings and diary data, for both layouts
 **/config/modules.jsonc
 **/Fish Diary/
+
+# SuperMemory 本地记忆、凭据和用户自建人格卡
+.git-credentials
+.env
+.env.*
+modules.jsonc
+privacy-rules.json
+/SuperMemory/
+/Basic/SuperMemory/
+Fish Diary/
+video/
+YUYUPicture/
+*.tmp
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.pem
+*.key
+*.pfx
+*.har
+.DS_Store
+Thumbs.db
+/roles/*.md
+!/roles/README.md
+!/roles/傲娇助手.md
+!/roles/小鲸鱼-微调-无脏话.md
+!/roles/小鲸鱼-微调.md
+!/roles/小鲸鱼.md
+!/roles/测试人格Tmp.md
+/Basic/roles/*.md
+!/Basic/roles/傲娇助手.md
+!/Basic/roles/小鲸鱼-微调-无脏话.md
+!/Basic/roles/小鲸鱼-微调.md
+!/Basic/roles/小鲸鱼.md
+!/Basic/roles/测试人格Tmp.md

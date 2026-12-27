@@ -992,6 +992,7 @@ const state = {
   message: '',
   frame: 0,
   done: false,
+  exitCode: 0,
   orig: null,
   origHash: null, // 启动时读到的 config.json 字节 sha256：落盘前再比一次，防覆盖别人的改动
   work: null,
@@ -1648,7 +1649,9 @@ async function finish() {
   if (problem) {
     process.stdout.write(`\n未写盘、未热应用：${sanitizeInline(problem, 320)}\n`);
     process.exitCode = 1;
-    await finishAndExit(1);
+    state.exitCode = 1;
+    state.done = true;
+    restoreTerminal();
     return;
   }
 
@@ -1684,7 +1687,9 @@ async function finish() {
     push('  变更摘要（key / 字段 / 旧→新，**未写入**）：');
     for (const r of rows) push(`  - ${r.key} / ${r.field}: ${r.old} → ${r.new}`);
     process.stdout.write(`\n${out.join('\n')}\n`);
-    await finishAndExit(1);
+    state.exitCode = 1;
+    state.done = true;
+    restoreTerminal();
     return;
   }
 
@@ -1720,7 +1725,9 @@ async function finish() {
   if (!same) {
     push(`  ${C.red}自检失败：回读内容与内存不一致，请立即用备份还原：copy /Y "${backup}" "${file}"${C.reset}`);
     process.stdout.write(`\n${out.join('\n')}\n`);
-    await finishAndExit(1);
+    state.exitCode = 1;
+    state.done = true;
+    restoreTerminal();
     return;
   }
   push(`  写盘范围：只按内存快照重写这份 config.json（其它字段原样保留）；写前已确认磁盘内容与启动时一致，没有覆盖别人的改动。`);
@@ -2198,7 +2205,7 @@ async function main() {
     if (!state.done) {
       process.stdout.write(`\n按键脚本结束（${keys.length} 个按键），没有选中 exit：未写盘，config.json 未改动。\n`);
     }
-    return 0;
+    return state.exitCode ?? 0;
   }
 
   if (!process.stdin.isTTY) {
@@ -2260,7 +2267,7 @@ async function main() {
     }, 50);
     tick.unref?.();
   });
-  return 0;
+  return state.exitCode ?? 0;
 }
 
 process.on('SIGINT', () => {

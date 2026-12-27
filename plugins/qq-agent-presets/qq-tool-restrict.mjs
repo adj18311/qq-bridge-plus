@@ -247,8 +247,8 @@ export const OPTIONAL_RESTRICTED_TOOL_NAMES = Object.freeze([
 // snowluma 只要以后新增一个危险工具，就会被前缀自动塞进仿真会话的 schema，没人再复核。
 //
 // 收窄依据（逐条实测，不是猜的）：
-//   · snowluma      → 45 个工具（`grep -c "server.tool(" src/mcp-snowluma-safe.js` = 45，
-//                     与 SNOWLUMA_TOOL_NAMES 的条数一致），**全部**以 qq_ 开头（qq_send_message / qq_tieba_read /
+//   · snowluma      → Basic 和已启用的可选模块各自发布工具。
+//                     已审核的名称均以 qq_ 开头（qq_send_message / qq_tieba_read /
 //                     qq_diary_* / qq_memory_* …）。仓库内全量搜索 mcp__snowluma__<x>，
 //                     非 qq_ 前缀的命中只有测试/文档里的反例名。
 //                     ⇒ 收窄为 'mcp__snowluma__qq_'。qq_ 本身就是这个服务的工具命名约定，
@@ -395,7 +395,7 @@ function normalizeToolKey(name) {
   return String(name ?? '').toLowerCase().replace(/[^a-z0-9]/g, '')
 }
 
-// ── snowluma 工具白名单：**独立审核并固定**的 45 个精确名 ────────────────────────
+// ── snowluma 工具白名单：**独立审核并固定**的精确名 ────────────────────────
 //
 // 为什么从前缀放行改成精确枚举（Codex 审查，2026-11-28）：
 //   前缀 'mcp__snowluma__qq_' 等价于「这个服务以后挂出来的任何 qq_* 工具都自动放行」。
@@ -421,7 +421,7 @@ function normalizeToolKey(name) {
 //   **不允许自动同步**。测试是审计工具，可以读源码；守卫是运行时，只认这份常量。
 //
 // ⚠️ 边界（Codex 提醒，必须写明）：**本白名单只约束工具名集合，不约束工具行为**。
-//   它保证「名字在这 45 个里」，不保证「这 45 个的行为没变」。例如 qq_send_image 若哪天
+//   这里仅核对精确名称。工具行为需要单独审核。例如 qq_send_image 若哪天
 //   参数扩权到能读任意本地文件，名字没变、白名单照样放行 —— 那类风险需要**独立的行为审计**
 //   （参数 schema、调用链、端点实现），不在本文件的职责范围内。
 //   同理，同名实现被替换（供应链投毒改的是函数体而非名字）也不会被名称名单阻止。
@@ -430,6 +430,8 @@ function normalizeToolKey(name) {
 // （全部是 QQ 桥接动作：发消息/读消息/贴吧/日记/记忆/黑话/表情/唤醒配置，无一条是
 // 本地执行、文件读写、进程控制或网络请求）。
 export const SNOWLUMA_TOOL_NAMES = Object.freeze([
+  // SuperMemory 启用时注册接管、接管查询、特殊记忆和主动交叉读取，由桥接核实会话权限。
+  'qq_check_takeover',
   'qq_collect_sticker',
   'qq_diary_delete',
   'qq_diary_edit',
@@ -472,6 +474,9 @@ export const SNOWLUMA_TOOL_NAMES = Object.freeze([
   'qq_social_state',
   'qq_status',
   'qq_sticker_note',
+  'qq_supermemory_cross_read',
+  'qq_supermemory_special',
+  'qq_takeover',
   'qq_tieba_list',
   'qq_tieba_read',
   'qq_wait_for_messages',

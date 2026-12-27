@@ -468,7 +468,7 @@ export function parseRuntimeConfig(file, configPath = 'config.json') {
     }
   }
 
-  // 人格卡注入上限（字符）。历史硬编码 6000，现在可配：每条约 4~6k token 的成本护栏。
+  // 人格卡注入上限（字符）采用 role-store.mjs 的默认值，保留用户显式配置。
   //
   // 上游并入（2026-11-27）新增两个「注入节奏」键，默认值取自 src/core/role-inject.mjs 的
   // ROLE_INJECT_DEFAULTS（与上游 bridge.js 同名同值）：

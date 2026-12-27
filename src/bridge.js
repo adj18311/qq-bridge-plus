@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
 import path from 'node:path';
+import { createSuperMemoryHost, superMemoryReadyPath, memoryBootstrap } from '../shared/core/supermemory-bridge-adapter.mjs';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import yaml from 'js-yaml';
@@ -40,6 +41,8 @@ import { GEN1_ROLE_LINE_RE, roleCharStats, roleSectionReport, selectRoleText } f
 import { fileURLToPath } from 'node:url';
 import { SnowLumaWebSocketClient, text } from '@snowluma/sdk';
 import { NodeApiClient, unwrap, createTurnCollector, discoverDshLaunchToken } from './dsh-client.js';
+const { currentOffline, projectMemoryPlan, superMemoryPath } = memoryBootstrap;
+const { projectSender, startProjectMemory, serveSuperMemoryTool, assertMemorySid } = memoryBootstrap.launch() ?? {};
 // C12：把 bridge 为每条 QQ 消息签发的 requestId 登记到插件的来源账本（跨进程 IPC）。
 // 语义：bridge 是可信边界，它为**自己确实收到的**消息签发 id，与 origin:'qq-inbound' 一致。
 import { mdToPlain, splitForQQ, truncateText, truncateTextTail } from './md-to-plain.js';
@@ -72,6 +75,7 @@ import { planSocialTimeline } from './core/qq-text.mjs';
 import { suggestQuietMs, replyTiming } from './core/reply-timing.mjs';
 import { groupWaitPolicy } from './core/group-wait-policy.mjs';
 import { groupWakeBatchMs } from './core/group-wake-batch.mjs';
+import { pendingBasicBacklog, stageBasicBacklog } from '../shared/core/supermemory-basic-backlog.mjs';
 import {
   isPlainObject, httpFail, modelCatalogProviders, nextOverrideTable,
   overrideTableOf, resolveEffortForModel
@@ -982,6 +986,7 @@ function loadConfig() {
   if (file !== null && file !== undefined && Object.prototype.hasOwnProperty.call(file, 'ownerNotice')) {
     cfg.ownerNotice = file.ownerNotice;
   }
+  if (file && Object.hasOwn(file, 'superMemory')) cfg.superMemory = file.superMemory;
   // QQ 空间：同样的白名单坑。parseRuntimeConfig 丢弃未知顶层键，所以写进 config.json 的
   // qzone 会被静默丢掉 ⇒ cfg.qzone 恒 undefined ⇒ getQzoneConsoleRuntime 的开关恒 false，
   // 改配置也打不开（只读验证者实测发现的 G1）。这里只做原样透传，默认关闭：
@@ -1417,6 +1422,8 @@ function createTiebaServiceFacade() {
       allowFakeIp: moduleServiceProxy('tiebaAllowFakeIp'),
       cookieFile: moduleServiceProxy('tiebaCookieFile'),
       backgroundPatrolEnabled: moduleServiceProxy('tiebaBackgroundPatrolEnabled'),
+      // Preserve the persistent daily limit across module and scheduler changes.
+      persistentQuota: true,
       patrolRaw: moduleServiceProxy('tiebaPatrolRaw')
     }
   };
@@ -1436,6 +1443,8 @@ async function loadOptionalModulesInner({ force = false } = {}) {
   // 用途：验证「同一个基础进程在不同接入组合下行为不同」（接入 / disabled / 目录缺失）。
   if (force) {
     // Test-only reassembly is not hot reload: release the previously published timer.
+    if (optionalModulesReady?.recovering) await optionalModulesReady.recovering;
+    await moduleRegistry?.get('super-memory')?.stop();
     moduleRegistry?.get('new-patrol')?.stop();
     await stopPublishedQzoneOpportunity();
     optionalModulesReady = null;
@@ -1485,6 +1494,7 @@ async function loadOptionalModulesInner({ force = false } = {}) {
       services: {
         // 查表包装：真正的基础判定在控制台 / MCP 初始化后才登记，这里只保证调用点到时能取到。
         agentTokenOk: moduleServiceProxy('agentTokenOk'),
+        superMemoryHost: moduleServiceTable.superMemoryHost,
         v2SessionAllowed: moduleServiceProxy('v2SessionAllowed'),
         v2ToolEnabled: moduleServiceProxy('v2ToolEnabled'),
         isConsoleAdminRequestV2: moduleServiceProxy('isConsoleAdminRequestV2'),
@@ -1512,7 +1522,7 @@ async function loadOptionalModulesInner({ force = false } = {}) {
         // 声明 http 能力的模块据此判定"宿主真的能提供服务"，而不是靠能力名存在。
         __routing: { routeDispatch: true }
       },
-      knownModuleIds: ['diary', 'gif', 'new-patrol', 'old-patrol', 'qzone', 'tieba', 'xiaoheihe', 'web-search']
+      knownModuleIds: ['diary', 'gif', 'new-patrol', 'old-patrol', 'qzone', 'tieba', 'xiaoheihe', 'web-search', 'super-memory']
     });
     moduleRegistry = assembled.registry;
     // ★ 装配完成：把本次 registry 回填给「本次装配中创建的 activation」
@@ -1537,7 +1547,8 @@ async function loadOptionalModulesInner({ force = false } = {}) {
     const detail = assembled.results.map((r) => `${r.id}=${r.state}`).join(' ');
     const summary = detail === '' ? '（未接入任何模块）' : detail;
     log(`可选模块装配完成：${summary}`);
-    optionalModulesReady = { registry: moduleRegistry, routes: moduleRoutes, assets: moduleConsoleAssets, summary };
+    optionalModulesReady = { registry: moduleRegistry, routes: moduleRoutes, assets: moduleConsoleAssets, summary,
+      retrySuperMemory: assembled.retrySuperMemory };
     startPublishedQzoneOpportunity();
     await startPublishedQzoneApprovalIpc(moduleRegistry);
     return summary;
@@ -1557,6 +1568,29 @@ async function loadOptionalModulesInner({ force = false } = {}) {
     optionalModulesReady = failed;
     return failed.summary;
   }
+}
+
+// 复用已有 DSH 健康检查。只恢复未发布的 SuperMemory，不重启其余模块或阻塞连接监视器。
+function retrySuperMemoryAfterDshReady() {
+  const cache = optionalModulesReady;
+  if (!cache?.retrySuperMemory || cache.recovering || shuttingDown || cache.registry !== moduleRegistry
+      || moduleRegistry.isReady('super-memory') || Date.now() < (cache.retryAfter ?? 0)) return;
+  cache.recovering = cache.retrySuperMemory().then(result => {
+    if (shuttingDown || cache !== optionalModulesReady) return;
+    if (!result.ok && result.reason === 'SUPERMEMORY_DESKTOP_UNAVAILABLE') {
+      cache.retryAfter = Date.now() + 15000;
+      return;
+    }
+    cache.retrySuperMemory = null;
+    if (!result.ok) return; // 其它错误由注册表记录，等待管理员处理。
+    moduleRoutes = cache.routes = moduleRegistry.allRoutes();
+    moduleConsoleAssets = cache.assets = new Map(moduleRegistry.consoleAssets().map(asset => [asset.url, asset]));
+    cache.summary = cache.summary.replace('super-memory=unavailable', 'super-memory=ready');
+    log('DSH 已就绪，SuperMemory 自动恢复成功：super-memory=ready');
+  }).catch(() => {
+    cache.retrySuperMemory = null;
+    log('SuperMemory 自动激活异常，已停止重试');
+  }).finally(() => { cache.recovering = null; });
 }
 
 function log(...args) {
@@ -2275,7 +2309,13 @@ async function stopBackgroundPatrolRuntime() {
 }
 
 // ── 主流程 ──────────────────────────────────────────────────────────────────
+let sessionMemoryRuntime = null;
+let sessionMemoryApi = null;
 async function main() {
+  // The in-process replay fixture owns its own clock, inbox and simulated transport.
+  // Return before loading QQ configuration, registering network hooks or touching state.
+  const offlineMemory = currentOffline();
+  if (offlineMemory) return offlineMemory.attachBridge({ appendSocialV2Message, appendSocialV2Poke, sendMessagesV2 });
   const cfg = loadConfig();
   let tiebaDirectState = null;
   function currentTiebaDirect(create = true) {
@@ -2301,6 +2341,7 @@ async function main() {
   // :17948 改为赋值），并加一个显式 ready 标志：路由只看这个布尔量，不靠 catch ReferenceError 兜底。
   let bot = null;
   let botReady = false;
+  let permitMemoryDelegate = () => false;
 
   /**
    * task-86（E1）：仅在 backgroundPatrol.enabled===true 时启动会话生命周期 + 机会调度。
@@ -5580,7 +5621,7 @@ async function main() {
       const policyAt = sessionPolicy(key);
       const turnAt = stateNow.turn;
       const stepAt = stateNow.step;
-      const assertSendAllowed = captureSendGuard(key);
+      const assertSendAllowed = captureSendGuard(key, false);
       const [kind, id] = key.split(':');
       const timeoutLabel = `QQ重试通知 ${kind}:${id}`;
       sendChain = sendChain
@@ -6174,7 +6215,7 @@ async function main() {
   //     turn/start 的兑现也只在 owner 会话自己的回合上发生。
   const CROSS_SESSION_GRANT_MS = 1800000;
   const ownerCrossSendV2 = {
-    /** 管理员来信已进入 owner 会话：等它的下一个 turn/start 兑现（一次性名额）。 */
+    /** 普通唤醒沿用最新一条，接管期间按实际交给模型的管理员来信逐条兑现。 */
     pending: null,
     /** 当前被授权的那一轮：`{ key, sessionId, turnNo, startedAt, source }`。 */
     active: null
@@ -6200,7 +6241,14 @@ async function main() {
     if (!own) return false;
     if ((canonicalV2Key(key) ?? String(key ?? '')) !== own) return false;
     const seq = Number.isFinite(Number(meta?.seq)) ? Number(meta.seq) : null;
-    ownerCrossSendV2.pending = { key: own, at: Date.now(), source: String(source || 'owner-message'), seq };
+    // 新来信可能在上一条已派发、尚未代发时到达。按原消息对象区分授权，
+    // 不复制正文、不延长消息寿命，也不让重置后的同序号来信继承旧授权。
+    const previous = ownerCrossSendV2.pending;
+    const byLetter = previous?.key === own ? previous.byLetter : new WeakMap();
+    const latest = { key: own, at: Date.now(), source: String(source || 'owner-message'), seq, byLetter };
+    const letter = getSocialV2State(own).unread.at(-1);
+    if (letter?.isOwner && !letter.isSelf && letter.seq === seq) byLetter.set(letter, latest);
+    ownerCrossSendV2.pending = latest;
     return true;
   }
 
@@ -6210,16 +6258,19 @@ async function main() {
    * 匹配规则（严格）：① 必须是 owner 会话；② 必须有待兑现名额；③ 投递带的下标 seq 必须等于
    * 来信的 seq（`null` 一律不兑现 —— 这条正是「不截胡」的保证）。
    */
-  function redeemOwnerCrossSendOnDeliveryV2(key, wakeSeq, via = 'wake') {
+  function redeemOwnerCrossSendOnDeliveryV2(key, wakeSeq, via = 'wake', letter = null) {
     const own = ownerSessionKeyV2();
     if (!own) { ownerCrossSendV2.pending = null; ownerCrossSendV2.active = null; return false; }
     if ((canonicalV2Key(key) ?? String(key ?? '')) !== own) return false;
-    const pending = ownerCrossSendV2.pending;
+    const latest = ownerCrossSendV2.pending;
+    const pending = via === 'wait' ? latest?.byLetter.get(letter) : latest;
     if (!pending || pending.key !== own) return false;
     const pendingSeq = Number.isFinite(Number(pending.seq)) ? Number(pending.seq) : null;
     const deliveredSeq = Number.isFinite(Number(wakeSeq)) ? Number(wakeSeq) : null;
     if (pendingSeq === null || deliveredSeq === null || pendingSeq !== deliveredSeq) return false;   // 不截胡
-    ownerCrossSendV2.pending = null;
+    // 只消费本次派发。已展示这一批的最后一条兑现后，早先的条目也不再可用。
+    if (pending === latest) ownerCrossSendV2.pending = null;
+    else latest.byLetter.delete(letter);
     if (Date.now() - Number(pending.at ?? 0) > CROSS_SESSION_GRANT_MS) return false;               // 来信太旧（>上限）
     const sid = String(state.sessions?.[own] ?? '');
     const busy = !!sid && (v2TurnStartAt.has(sid) || collectors.has(sid));
@@ -6860,7 +6911,7 @@ async function main() {
     return null;
   }
   function captureQuotaSendGuard(key, sid) {
-    const base = captureSendGuard(key);
+    const base = captureSendGuard(key, false);
     const expected = quotaSelection(key);
     const epoch = sessionEpoch;
     const assert = () => {
@@ -7247,6 +7298,7 @@ async function main() {
   }
 
   function retireSession(key) {
+    sessionMemoryRuntime?.retire(key);
     currentTiebaDirect(false)?.clear(key);
     const sessionId = state.sessions[key];
     forgetRetrySession(sessionId);
@@ -7389,6 +7441,14 @@ async function main() {
   // 本机 2s 健康探测预算不等于 DSH 断线证据：只有连续 3 次短超时、且期间没发现
   // 新端点，才翻转 dshReady 并拍快照；成功一次即清零，连接拒绝等确定性失败仍立即 down。
   let dshHealthSoftTimeoutStreak = 0;
+  // SuperMemory 的 prepare 会先探活 DSH。等模块发布会话归属后再恢复旧定时器。
+  let deferredWakeTimersV2 = null;
+  function canArmLegacyTimerV2(key) {
+    if (!deferredWakeTimersV2) return !sessionMemoryRuntime?.owns(key, 'wake')
+      || sessionMemoryRuntime.basic?.multi?.canArm(key) === true;
+    deferredWakeTimersV2.add(key);
+    return false;
+  }
   const checkDsh = async () => {
     let ok = false;
     let healthTimedOutLocally = false;
@@ -7545,7 +7605,13 @@ async function main() {
     if (dshCheckStarted) return;
     dshCheckStarted = true;
     dshConnectionWatch = createDshConnectionWatch({
-      check: checkDsh,
+      check: async () => {
+        const healthy = await checkDsh();
+        if (healthy && dshReady && currentMode === 'reserved2' && cfg.socialV2?.enabled !== false) {
+          retrySuperMemoryAfterDshReady();
+        }
+        return healthy;
+      },
       onError: () => { dshDiscoveryLog({ phase: 'watch', reason: 'check-error' }); },
       // 走桥接作用域的计时器，VM 夹具（fake timers）与生产环境拿到的是同一套实现。
       setTimeoutFn: (fn, delay) => setTimeout(fn, delay),
@@ -8431,11 +8497,12 @@ async function main() {
      * 别的跨会话目标（`group:<其它群>` / `private:<其它人>`）走不到 B：目标不等 ⇒ 落到 A′ 的令牌判据，
      * 不是 owner 令牌就照旧 403。
      */
-    const crossSessionSendCheckV2 = (key, token) => {
+    const crossSessionSendCheckV2 = (key, token, managed = false, dispatchId = null) => {
       if (!token) return { ok: false, reason: 'no-token' };
       const own = ownerSessionKeyV2();
       const target = canonicalV2Key(key) ?? String(key ?? '');
       if (!own) return { ok: false, reason: 'no-owner' };
+      if (!managed && sessionMemoryRuntime?.owns(target, 'send')) return { ok: false, reason: 'managed-session' };
       // t82 窄豁免（B）。必须排在 same-session 之前：调用方只在「令牌不属于目标会话」时才会走到这里，
       // 而 `target === own` + 一个**别的**会话的真实令牌，正是「群会话私下告诉主人」这个新场景
       // （旧行为在这里直接 same-session 403）。
@@ -8458,6 +8525,7 @@ async function main() {
       if (!agentTokenOk(own, token)) return { ok: false, reason: 'not-owner-token' };
       const active = ownerCrossSendV2.active;
       if (!active || active.key !== own) return { ok: false, reason: 'no-grant' };
+      if (active.multiDispatch && active.multiDispatch !== dispatchId) return { ok: false, reason: 'no-grant' };
       if (String(active.sessionId) !== String(state.sessions?.[own] ?? '')) return { ok: false, reason: 'session-changed' };
       // t61：这里**不再**要求 `v2TurnStartAt.has(active.sessionId)`（旧写法返回 'turn-ended'）。
       // 原因就是这次生产复现：授权所属的那一轮是 DSH 侧长期驻留的回合，桥接可能压根没看到它的
@@ -8478,7 +8546,53 @@ async function main() {
         || reason === 'not-owner-token') return;
       log(`[cross-session] 拒绝代发（${reason}）：授权人=${cfg.ownerQQ ?? '未配置'} 目标=${key} 端点=${endpoint}`);
     };
+    permitMemoryDelegate = ({ key, sourceKey }) => {
+      const token = socialV2.conversations.get(sourceKey)?.agentToken;
+      return !!token && agentTokenOk(sourceKey, token) && crossSessionSendCheckV2(key, token, true).ok === true;
+    };
+    const seatTokenOk = agentTokenOk;
     const server = http.createServer(async (req, res) => {
+      const multi = sessionMemoryRuntime?.basic?.multi;
+      return multi && req.headers['x-agent-token']
+        ? multi.run(() => serveRequest(req, res))
+        : serveRequest(req, res);
+    });
+    async function serveRequest(req, res) {
+      // Local to this request. Never rebind the global token checker used by
+      // the console, optional modules or the SuperMemory control endpoint.
+      let basicAccess;
+      const agentTokenOk = (key, token) => basicAccess
+        ? basicAccess.matches(key, token) : seatTokenOk(key, token);
+      const checkCrossRequest = (key, token, replyToMessageId) => {
+        if (!basicAccess) return crossSessionSendCheckV2(key, token);
+        const denied = { ok: false, reason: 'managed-session' };
+        const home = ownerSessionKeyV2();
+        if (!home || home !== basicAccess.home || basicAccess.route?.key !== home
+            || !agentTokenOk(home, token) || !key.startsWith('group:')) return denied;
+        // Resolving a quote also returns the original QQ sender and text.
+        if (String(replyToMessageId ?? '').trim()) return { ok: false, reason: 'managed-quote' };
+        const st = getSocialV2State(home);
+        const letter = st.unread.findLast(m => !m.isSelf && m.isOwner && st.modelSeenSeqs?.has(m.seq));
+        if (!letter || !Number.isSafeInteger(letter.seq)) return denied;
+        // Multi-wait delivers the owner's QQ message without sendWakePromptV2.
+        // Redeem only that observed letter, then recheck the same Basic grant
+        // at each real send. A Desktop message never creates a pending grant.
+        const dispatchId = basicAccess.route.id;
+        const check = () => crossSessionSendCheckV2(key, token, true, dispatchId);
+        const bound = basicAccess.bindGroup(key, () => {
+          if (redeemOwnerCrossSendOnDeliveryV2(home, letter.seq, 'wait', letter)) {
+            // A grant first activated here ends with this dispatch, even if
+            // the last target is returned before the DSH turn finishes.
+            ownerCrossSendV2.active.multiDispatch = dispatchId;
+          }
+          const grant = ownerCrossSendV2.active;
+          if (!grant || grant.seq !== letter.seq) return;
+          return () => ownerCrossSendV2.active === grant && getSocialV2State(home) === st
+            && st.unread.includes(letter) && st.modelSeenSeqs?.has(letter.seq)
+            && check().ok === true;
+        });
+        return bound ? check() : denied;
+      };
       let url;
       try { url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`); }
       catch {
@@ -8496,6 +8610,35 @@ async function main() {
       const sendJson = (obj, status = 200) => {
         res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...SECURITY_HEADERS });
         res.end(JSON.stringify(obj, null, 2));
+      };
+      // Only actual, authenticated model responses consume a pending delta.
+      const crossReadForResponse = key => {
+        if (!req.headers['x-agent-token'] || res.destroyed) return '';
+        const batch = sessionMemoryRuntime?.basic?.crossPrompt?.(key);
+        if (!batch) return '';
+        res.once('finish', batch.commit);
+        res.once('close', batch.release);
+        return batch.text;
+      };
+      // Only describe routing to an authenticated controller. Never disclose the other
+      // session's identity, credentials, read position or messages in a denial.
+      const rejectAgentScope = key => {
+        const wrongTarget = basicAccess?.valid() && key !== basicAccess.route?.key;
+        const error = wrongTarget
+          ? '[SM_WRONG_TARGET] 本次操作未执行。请使用当前来信返回的 key，接管或代发不会切换来源。处理完后用自己的 key 和原令牌调用 qq_wait_for_messages。'
+          : 'agent token 无效';
+        sendJson({ ok: false, error }, 403);
+      };
+      const rejectTextSend = (decision, key) => {
+        if (!basicAccess) {
+          logCrossSendDeniedV2(decision, key, url.pathname);
+          sendJson({ ok: false, error: 'agent token 无效' }, 403);
+          return;
+        }
+        const error = decision.reason === 'managed-quote'
+          ? '[SM_QUOTE_SOURCE] 请在收到该群来信后引用回复。当前私聊派发不能跨群引用，本次未发送。'
+          : '[SM_WRONG_TARGET] 本次未发送。请按当前来信的 key 回复。向已直接接管的群代发，需先读到本轮管理员私聊请求并在标记已读前发送。处理完后用自己的 key 和原令牌调用 qq_wait_for_messages。';
+        sendJson({ ok: false, error }, 403);
       };
       const readBody = () => new Promise((resolve, reject) => {
         // 全局请求体上限来自**基础中性常量**（src/core/http-limits.mjs）。
@@ -8559,6 +8702,12 @@ async function main() {
         });
         req.on('end', () => {
           if (settled) return;
+          if (basicAccess ? !basicAccess.valid() : sessionMemoryRuntime?.basic && req.headers['x-agent-token']
+              && url.pathname !== superMemoryPath && (url.pathname.startsWith('/api/socialV2/') || url.pathname.startsWith('/api/send/'))
+              && sessionMemoryRuntime.owns(agentTokenOwnerKeyV2(req.headers['x-agent-token']), 'agent')) {
+            fail(403, '会话处理者已变化，请结束本轮');
+            return;
+          }
           const data = Buffer.concat(chunks).toString('utf8');
           if (!data.trim()) { done({}); return; }
           let parsed;
@@ -8630,6 +8779,17 @@ async function main() {
         } else {
           sendJson({ ok: false, error: '未授权：请提供控制台访问令牌' }, 401);
         }
+        return;
+      }
+      // MCP discovery has no chat token yet. Answer only this authenticated,
+      // read-only capability query. Calls still go through both token gates.
+      if (req.method === 'GET' && url.pathname === superMemoryReadyPath && tokenMatches
+          && req.headers['x-agent-call'] === '1' && req.headers['x-agent-token'] === undefined) {
+        const ready = !shuttingDown && currentMode === 'reserved2' && !socialV2.paused
+          && cfg.socialV2?.enabled !== false && !!sessionMemoryRuntime
+          && moduleRegistry?.isReady('super-memory') === true
+          && moduleRegistry.get('super-memory')?.supportsRpc?.() === true;
+        sendJson({ ok: true, ready });
         return;
       }
       // 智能体调用隔离（集中关卡）。
@@ -8710,6 +8870,18 @@ async function main() {
         // 因此仅靠控制台令牌挡不住 AI。这里改成白名单：只有 AI 真正需要的面放行，
         // 其余（人格/提示词/思考强度/白名单/重启…）一律 403——避免以后新增管理端点时忘记拉黑。
         if (req.headers['x-agent-token']) {
+          // Only a registered SuperMemory console endpoint may handle a verified
+          // managed caller before the general managed-session guard below.
+          // The module enforces owner-only actions and projects self status.
+          if (url.pathname.startsWith('/api/console/supermemory/')) {
+            const route = findModuleRoute(url.pathname);
+            if (route?.moduleId === 'super-memory' && route.kind === 'console'
+                && Array.isArray(route.paths) && route.paths.includes(url.pathname)
+                && moduleServiceTable.superMemoryHost?.console?.sessionForRequest?.(req)) {
+              await route.handle(req, res, url, { sendJson, readBody });
+              return;
+            }
+          }
           const agentAllowed = url.pathname === '/api/status'
             || url.pathname.startsWith('/api/socialV2/')
             || url.pathname.startsWith('/api/send/')
@@ -8719,6 +8891,28 @@ async function main() {
             sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
             return;
           }
+        }
+        if (sessionMemoryRuntime && url.pathname === superMemoryPath) {
+          const serve = typeof sessionMemoryApi !== 'undefined' && sessionMemoryApi ? sessionMemoryApi.serveSuperMemoryTool : serveSuperMemoryTool;
+          return serve(sessionMemoryRuntime, { req, res, readBody, sendJson });
+        }
+        if (sessionMemoryRuntime && req.headers['x-agent-token'] && url.pathname !== '/api/status') {
+          const caller = agentTokenOwnerKeyV2(req.headers['x-agent-token']);
+          const managed = sessionMemoryRuntime.owns(caller, 'agent');
+          const access = managed && sessionMemoryRuntime.basic?.multi?.authorize(caller, url.pathname, req.headers['x-agent-token']);
+          if ((managed && !access) || url.pathname.startsWith('/api/socialV2/supermemory-')) {
+            // Only the authenticated caller's own status can inform the refusal.
+            const paused = managed && sessionMemoryRuntime.superMemory?.status?.(caller)?.paused;
+            const error = paused === 'NOT_IDLE'
+              ? '[SM_NOT_IDLE] 当前会话已暂停，DSH 正忙或尚未确认空闲。本次操作未执行，请结束本轮，不要换工具重试。'
+              : paused ? '当前会话已暂停，本次操作未执行。请等待恢复，不要换工具重试。'
+                : sessionMemoryRuntime.basic?.multi?.controls(caller)
+                  ? '[SM_MANAGED] 当前没有可用的 QQ 派发。本次未执行。使用自己的 key 和原令牌调用 qq_wait_for_messages，按返回的 key 处理。直接在 DSH 输入的消息只在 DSH 回复。'
+                  : '[SM_MANAGED] 当前操作由会话记忆宿主管理，本次请求未执行。请勿换用其他工具重复提交。直接在 DSH 输入的消息只在 DSH 回复。接管期间由宿主派发 QQ 来信并发送回复，请勿切换凭据。';
+            sendJson({ ok: false, error }, 403);
+            return;
+          }
+          if (access) basicAccess = access;
         }
         if (req.method === 'GET' && url.pathname === '/') {
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
@@ -8786,6 +8980,7 @@ async function main() {
           sendJson({
             mode: currentMode,
             modelSelectionEpoch,
+            modulePageIds: moduleRegistry?.allConsole().map(entry => entry.column?.id) ?? [],
             closedAgentPreset,
             role: rs.role ?? null,
             roleMode: rs.mode ?? 'active',
@@ -10098,14 +10293,42 @@ async function main() {
               return;
             }
           }
-          file.allow = allow;
-          file.deny = deny;
-          file.ownerQQ = ownerQQ;
-          atomicWriteJson(configFile, file);
-          cfg.allow = { private: allow.private, groups: allow.groups };
-          cfg.deny = { private: deny.private, groups: deny.groups };
-          cfg.ownerQQ = ownerQQ;
-          reconcileSessionPolicies();
+          const commit = (beforeRevoke) => {
+            if (JSON.stringify(readConfigObject(configFile)) !== JSON.stringify(file)) {
+              throw httpFail(409, '配置已更新，请刷新后重试');
+            }
+            file.allow = allow;
+            file.deny = deny;
+            file.ownerQQ = ownerQQ;
+            if (file.superMemory?.enabled === true) { delete file.superMemory.keys; delete file.superMemory.approvedShares; }
+            atomicWriteJson(configFile, file);
+            try { beforeRevoke?.(); } finally {
+              cfg.allow = { private: allow.private, groups: allow.groups };
+              cfg.deny = { private: deny.private, groups: deny.groups };
+              cfg.ownerQQ = ownerQQ;
+              if (cfg.superMemory?.enabled === true) { delete cfg.superMemory.keys; delete cfg.superMemory.approvedShares; }
+              reconcileSessionPolicies();
+            }
+          };
+          const memory = moduleServiceTable.superMemoryHost;
+          try {
+            if (memory?.applyWhitelist) await memory.applyWhitelist({ ...cfg, allow, deny, ownerQQ }, commit);
+            else commit();
+          } catch (error) {
+            if (error?.message === 'SUPERMEMORY_REBOUND_FAILED') {
+              sendJson({ ok: false, saved: true, error: '白名单已保存，SuperMemory 暂停接收处理，请检查 DSH 后重新保存白名单。' }, 503);
+              return;
+            }
+            if (error?.message === 'SUPERMEMORY_BAD_SCOPE') {
+              sendJson({ ok: false, error: '白名单超出 SuperMemory 支持的会话范围，请核对。' }, 400);
+              return;
+            }
+            if (['SUPERMEMORY_ROSTER_BUSY', 'SUPERMEMORY_RELOADING'].includes(error?.message)) {
+              sendJson({ ok: false, error: '会话仍在处理，白名单未修改，请稍后重试。' }, 409);
+              return;
+            }
+            throw error;
+          }
           log(`控制台：白名单已更新（群: ${allow.groups.join(',') || '无'}，私聊: ${allow.private.join(',') || '无'}，管理员: ${ownerQQ ?? '未设置'}）`);
           sendJson({ ok: true, allow, deny, ownerQQ });
           return;
@@ -10681,7 +10904,7 @@ async function main() {
         if (req.method === 'GET' && url.pathname === '/api/socialV2/state') {
           const key = String(url.searchParams.get('key') ?? '').trim();
           if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { rejectAgentScope(key); return; }
           if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
           if (req.headers['x-agent-token'] && !v2ToolEnabled('socialState')) { sendJson({ ok: false, error: '工具未启用：qq_social_state' }, 403); return; }
           const st = getSocialV2State(key);
@@ -10700,7 +10923,7 @@ async function main() {
         if (req.method === 'GET' && url.pathname === '/api/socialV2/prompt') {
           const key = String(url.searchParams.get('key') ?? '').trim();
           if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { rejectAgentScope(key); return; }
           if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
           if (req.headers['x-agent-token'] && !v2ToolEnabled('getPrompt')) { sendJson({ ok: false, error: '工具未启用：qq_get_prompt' }, 403); return; }
           const st = getSocialV2State(key);
@@ -10813,7 +11036,7 @@ async function main() {
           const key = String(url.searchParams.get('key') ?? '').trim();
           const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 30));
           if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { rejectAgentScope(key); return; }
           if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
           if (req.headers['x-agent-token'] && !v2ToolEnabled('getUnread')) { sendJson({ ok: false, error: '工具未启用：qq_get_unread_messages' }, 403); return; }
           const afterRaw = url.searchParams.get('afterSeq');
@@ -10827,8 +11050,9 @@ async function main() {
           // larger than one response be read completely, even outside recent.
           const messages = afterSeq === null ? st.unread.slice(-limit)
             : st.unread.filter((m) => Number.isSafeInteger(m.seq) && m.seq > afterSeq).slice(0, limit);
-          const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, messages) : readThroughSeqV2(st);
-          sendJson({ ok: true, key, unreadCount: st.unread.length, messages, readThroughSeq });
+          const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, messages, key) : readThroughSeqV2(st);
+          const prompt = messages.length ? crossReadForResponse(key) : '';
+          sendJson({ ok: true, key, unreadCount: st.unread.length, messages, readThroughSeq, ...(prompt ? { prompt } : {}) });
           const directToken = req.headers['x-agent-token'];
           const directSession = state.sessions[key];
           if (!res.destroyed && directToken && directSession && agentTokenOk(key, directToken) && v2SessionAllowed(key)) {
@@ -10842,14 +11066,14 @@ async function main() {
           const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 20));
           const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
           if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { rejectAgentScope(key); return; }
           if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
           if (req.headers['x-agent-token'] && !v2ToolEnabled('getRecent')) { sendJson({ ok: false, error: '工具未启用：qq_get_recent_messages' }, 403); return; }
           const st = getSocialV2State(key);
           const start = Math.max(0, st.recentMessages.length - offset - limit);
           const end = Math.max(0, st.recentMessages.length - offset);
           const messages = st.recentMessages.slice(start, end);
-          const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, messages) : readThroughSeqV2(st);
+          const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, messages, key) : readThroughSeqV2(st);
           sendJson({ ok: true, key, messages, readThroughSeq });
           return;
         }
@@ -10857,11 +11081,11 @@ async function main() {
           const body = await readBody();
           const key = String(body.key ?? '').trim();
           if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { rejectAgentScope(key); return; }
           if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
           if (req.headers['x-agent-token'] && !v2ToolEnabled('markRead')) { sendJson({ ok: false, error: '工具未启用：qq_mark_read' }, 403); return; }
           const st = getSocialV2State(key);
-          const throughSeq = requestedReadThroughSeqV2(st, body, !!req.headers['x-agent-token']);
+          const throughSeq = requestedReadThroughSeqV2(st, body, !!req.headers['x-agent-token'], !!basicAccess);
           // 如果当前已经是“潜水”唤醒配置，且最近还有对话/刚被唤醒，不允许用 mark_read 直接回到潜水；
           // 必须先等够沉睡前观察窗口，避免“聊两句又去潜水”。
           if (isSleepingConfigV2(st.wakeConfig) && preSleepWaitBlockedV2(st)) {
@@ -10876,7 +11100,8 @@ async function main() {
             }, 400);
             return;
           }
-          const markedCount = acknowledgeMessagesV2(st, throughSeq);
+          const markedCount = acknowledgeMessagesV2(st, basicAccess && throughSeq === null ? readThroughSeqV2(st) : throughSeq,
+            req.headers['x-agent-token'] ? key : null);
           st.lastActionAt = Date.now();
           noteActionActivityV2(key); // 模型侧收尾动作走 HTTP→MCP，不一定立刻有新帧（`15.3）
           st.wakeConfig.noActionCount = 0;
@@ -10897,11 +11122,11 @@ async function main() {
           const body = await readBody();
           const key = String(body.key ?? '').trim();
           if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { rejectAgentScope(key); return; }
           if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
           if (req.headers['x-agent-token'] && !v2ToolEnabled('setWakeConfig')) { sendJson({ ok: false, error: '工具未启用：qq_set_wake_config' }, 403); return; }
           const st = getSocialV2State(key);
-          const throughSeq = requestedReadThroughSeqV2(st, body, !!req.headers['x-agent-token']);
+          const throughSeq = requestedReadThroughSeqV2(st, body, !!req.headers['x-agent-token'], !!basicAccess);
           // Preserve the deployed behavior: with markRead disabled, update wake configuration only.
           const acknowledgeOnClose = throughSeq !== null && v2ToolEnabled('markRead');
           const input = body.config && typeof body.config === 'object' && !Array.isArray(body.config) ? body.config : {};
@@ -11013,7 +11238,7 @@ async function main() {
             }, 400);
             return;
           }
-          const markedCount = acknowledgeOnClose ? acknowledgeMessagesV2(st, throughSeq) : 0;
+          const markedCount = acknowledgeOnClose ? acknowledgeMessagesV2(st, throughSeq, req.headers['x-agent-token'] ? key : null) : 0;
           st.wakeConfig = next;
           st.wakeConfig.lastWakeAt = st.wakeConfig.lastWakeAt || 0;
           st.wakeConfig.wakeCount = st.wakeConfig.wakeCount || 0;
@@ -11121,12 +11346,8 @@ async function main() {
           // t29：跨会话代发豁免（只有发送端点 + 只有 owner 会话 + 只有「管理员来信触发的那一轮」）
           let crossSession = null;
           if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) {
-            const decision = crossSessionSendCheckV2(key, req.headers['x-agent-token']);
-            if (!decision.ok) {
-              logCrossSendDeniedV2(decision, key, url.pathname);
-              sendJson({ ok: false, error: 'agent token 无效' }, 403);
-              return;
-            }
+            const decision = checkCrossRequest(key, req.headers['x-agent-token']);
+            if (!decision.ok) { rejectTextSend(decision, key); return; }
             crossSession = decision;
           }
           if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
@@ -11163,11 +11384,12 @@ async function main() {
               sendJson({ ok: false, error: `单条消息不能超过 ${maxChars} 字` }, 400);
               return;
             }
-            if (SENSITIVE_RE.test(msg)) {
+            if (SENSITIVE_RE.test(msg, !!basicAccess)) {
               sendJson({ ok: false, error: '消息含敏感信息，已阻止发送' }, 403);
               return;
             }
           }
+          if (basicAccess) await sessionMemoryRuntime.basic.multi.approve(key, messages);
           const st = getSocialV2State(key);
           // t82：窄豁免（别的会话 → 主人私聊）的限频记在**来源会话**的额度上（群里发得多，同样
           // 管得住它）；A′ 代发与原同会话发送照旧记在目标会话上。失败回滚的是同一本账。
@@ -11274,12 +11496,8 @@ async function main() {
           // t29：跨会话代发豁免（只有发送端点 + 只有 owner 会话 + 只有「管理员来信触发的那一轮」）
           let crossSession = null;
           if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) {
-            const decision = crossSessionSendCheckV2(key, req.headers['x-agent-token']);
-            if (!decision.ok) {
-              logCrossSendDeniedV2(decision, key, url.pathname);
-              sendJson({ ok: false, error: 'agent token 无效' }, 403);
-              return;
-            }
+            const decision = checkCrossRequest(key, req.headers['x-agent-token'], replyToMessageId);
+            if (!decision.ok) { rejectTextSend(decision, key); return; }
             crossSession = decision;
           }
           if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
@@ -11318,13 +11536,14 @@ async function main() {
               sendJson({ ok: false, error: `单条消息不能超过 ${maxChars} 字` }, 400);
               return;
             }
-            if (SENSITIVE_RE.test(msg)) {
+            if (SENSITIVE_RE.test(msg, !!basicAccess)) {
               sendJson({ ok: false, error: '消息含敏感信息，已阻止发送' }, 403);
               return;
             }
           }
           const delays = computeGapsV2(messages, gapMode, gapMs, gaps, sendCfg);
           // 先做发送频率检查并预占额度，再解析引用目标，避免未限流的引用查询打爆 OneBot。
+          if (basicAccess) await sessionMemoryRuntime.basic.multi.approve(key, messages);
           const st = getSocialV2State(key);
           // t82：窄豁免（别的会话 → 主人私聊）的限频记在**来源会话**的额度上；A′ 与原同会话照旧记在目标会话。
           // 注意 `st` 仍是**目标**会话状态（下面 resolveReplyTargetV2 / 回写最近消息都按目标会话），只有
@@ -12162,14 +12381,24 @@ async function main() {
         }
         if (req.method === 'POST' && url.pathname === '/api/socialV2/wait') {
           const body = await readBody();
-          const key = String(body.key ?? '').trim();
+          let key = String(body.key ?? '').trim();
           if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
           if (body.purpose !== undefined && !['messages', 'reply'].includes(body.purpose)) {
             sendJson({ ok: false, error: 'purpose 必须是 messages（等后续消息）或 reply（回复前短静默）' }, 400);
             return;
           }
           const replyWait = body.purpose === 'reply';
-          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          const seat = basicAccess?.home ?? key;
+          let quietProbe;
+          if (replyWait && basicAccess && basicAccess.route?.key !== key) {
+            const decision = checkCrossRequest(key, req.headers['x-agent-token']);
+            quietProbe = decision.ok && basicAccess.observation;
+            if (!quietProbe) {
+              sendJson({ ok: false, error: '[SM_WAIT_SOURCE] 请用当前来信的 key 短等。对已接管群的代发短等需要本轮管理员私聊授权。等新消息请用自己的 key 和原令牌调用 qq_wait_for_messages，purpose 选 messages。' }, 403);
+              return;
+            }
+          }
+          if (!quietProbe && req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { rejectAgentScope(key); return; }
           if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
           if (req.headers['x-agent-token'] && !v2ToolEnabled('waitMessages')) { sendJson({ ok: false, error: '工具未启用：qq_wait_for_messages' }, 403); return; }
           if (socialV2.paused) {
@@ -12183,19 +12412,26 @@ async function main() {
           const minMs = Math.max(100, Number(waitCfg.minMs) || 5000);
           const maxMs = Math.max(minMs, Number(waitCfg.maxMs) || 600000);
           const timeoutMs = Math.min(maxMs, Math.max(minMs, Math.round(Number(body.timeoutMs) || defaultMs)));
-          const st = getSocialV2State(key);
+          let st = getSocialV2State(key);
           const directWaitTracker = currentTiebaDirect();
-          const directWaitGeneration = directWaitTracker?.generation(key);
-          const directWaitSession = state.sessions[key];
+          let directWaitGeneration = directWaitTracker?.generation(key);
+          let directWaitSession = state.sessions[key];
           // 同一会话只允许一个长轮询等待，避免并发挂起耗尽 HTTP handler。
           // 租约过期则视为残留（handler 异常退出没清干净），允许接管而不是永久 429。
-          if (activeWaits.has(key) && Date.now() - activeWaits.get(key).startedAt < ACTIVE_WAIT_LEASE_MS) {
+          if (activeWaits.has(seat) && Date.now() - activeWaits.get(seat).startedAt < ACTIVE_WAIT_LEASE_MS) {
             sendJson({ ok: false, error: '该会话已有一个等待中的 qq_wait_for_messages，请等待它结束' }, 429);
             return;
           }
-          const lease = { startedAt: Date.now() };
-          activeWaits.set(key, lease);
-          const finishWait = () => { if (activeWaits.get(key) === lease) activeWaits.delete(key); };
+          const lease = { startedAt: Date.now(), messages: !replyWait && !!req.headers['x-agent-token'] };
+          const multiWait = () => lease.messages && sessionMemoryRuntime?.basic?.multi?.controls(seat);
+          const transferred = () => multiWait() || (lease.messages && sessionMemoryRuntime?.owns(seat, 'agent')
+            && !!sessionMemoryRuntime.basic);
+          const endForTransfer = () => sendJson({ ok: true, key, controlChanged: true, newMessages: [],
+            arrived: false, unreadCount: 0, hint: '接管状态已变化，请结束本轮。' });
+          const acknowledgedBeforeWait = st.lastReadThroughSeq || 0;
+          if (lease.messages && sessionMemoryRuntime?.basic?.boundary(seat, true)) { endForTransfer(); return; }
+          activeWaits.set(seat, lease);
+          const finishWait = () => { if (activeWaits.get(seat) === lease) activeWaits.delete(seat); };
           let aborted = res.destroyed;
           const onClose = () => { if (!res.writableFinished) { aborted = true; finishWait(); } };
           res.on('close', onClose);
@@ -12205,8 +12441,12 @@ async function main() {
           // 不再被后台 minQuietAfterNewMs=10000 抬高；私聊没有 groupPolicy，purpose=messages 仍按原配置，
           // 只有私聊 purpose=reply 固定 3 秒（body.quietMs 与 minQuietAfterNewMs 都不能抬高）。
           const groupPolicy = groupWaitPolicy(key);
+          if (quietProbe && (!groupPolicy || !await quietProbe.confirm())) {
+            sendJson({ ok: false, error: '[SM_WAIT_SOURCE] 群接管或私聊授权已变化，未读取群消息。' }, 403);
+            return;
+          }
           const privateReply = replyWait && String(key).startsWith('private:');
-          const suggestedQuietMs = groupPolicy
+          let suggestedQuietMs = groupPolicy
             ? groupPolicy.quietMs
             : (privateReply ? 3000 : Math.max(suggestQuietMsV2(st), minQuietAfterNewMs));
           const rawQuietMs = body.quietMs != null ? Number(body.quietMs) : suggestedQuietMs;
@@ -12218,14 +12458,19 @@ async function main() {
           // 群聊固定 3 秒静默：body 显式小值（乃至 0 / 60000）和后台 minQuietAfterNewMs 都不能改它。
           // 私聊只有 purpose=reply 同样固定 3 秒（不受 body.quietMs / minQuietAfterNewMs 抬高，也没有群聊的 6 秒上限）；
           // 私聊 purpose=messages 没有 groupPolicy，继续走原配置计算。
-          const quietMs = groupPolicy ? groupPolicy.quietMs : (privateReply ? 3000 : configuredQuietMs);
+          let quietMs = groupPolicy ? groupPolicy.quietMs : (privateReply ? 3000 : configuredQuietMs);
           // F5-3：模型主动进入 qq_wait_for_messages → 取消待发唤醒（该唤醒项不存在了，标记必须一起结束）
-          cancelPendingWakeTimerV2(key, st);
-          cancelReplyCheckV2(key); // AI 正在主动等待，取消回复检查定时器避免重复唤醒
+          if (!quietProbe && (!basicAccess || key !== seat || !sessionMemoryRuntime.basic.multi.taken(seat))) {
+            cancelPendingWakeTimerV2(key, st);
+            cancelReplyCheckV2(key); // AI 正在主动等待，取消回复检查定时器避免重复唤醒
+          }
           // A reply wait must also include messages received while the model
           // was reading/thinking after its snapshot, before this HTTP request.
           const requestSeq = st.lastUnreadSeq || 0;
-          const baseline = replyWait && (v2ToolEnabled('getUnread') || v2ToolEnabled('getRecent')) ? readThroughSeqV2(st) : requestSeq;
+          // A confirmed Basic batch can close on entry to the next regular
+          // wait. Include messages that arrived while that reply was sent.
+          const justSettled = lease.messages && !basicAccess && (st.lastReadThroughSeq || 0) > acknowledgedBeforeWait;
+          let baseline = (replyWait || justSettled) && (v2ToolEnabled('getUnread') || v2ToolEnabled('getRecent')) ? readThroughSeqV2(st) : requestSeq;
           const start = Date.now();
           let arrived = false;
           let lastNewAt = 0;
@@ -12265,7 +12510,7 @@ async function main() {
             // 改为“真实到达时间 + 6 秒”，后续消息只能刷新静默窗口，不能续延硬期限。
             let deadline = start + timeoutMs;
             if (replyWait) lastNewAt = realIncomingAt(start);
-            while (!aborted) {
+            while (!aborted && !transferred() && (!quietProbe || quietProbe.current())) {
               const nowMs = Date.now();
               const seqNow = st.lastUnreadSeq || 0;
               if (seqNow > baseline) {
@@ -12319,14 +12564,14 @@ async function main() {
             // Its timestamp must still invalidate the previous quiet window.
             lastNewAt = incomingAt();
             arrived = (st.lastUnreadSeq || 0) > baseline;
-          } else while (Date.now() - start < timeoutMs && !aborted) {
+          } else while (Date.now() - start < timeoutMs && !aborted && !transferred()) {
             let nowSeq = st.lastUnreadSeq || 0;
             if (nowSeq - baseline >= minNew) {
               arrived = true;
               lastNewAt = Date.now();
               // 已等到新消息：继续等到“最后一条新消息之后 quietMs 内不再有新消息”再返回。
               // 这里不再受原始 timeoutMs 限制，确保对方可能连续发消息时不会抢话。
-              while (Date.now() - lastNewAt < quietMs && Date.now() - start < timeoutMs + maxQuietMs + 5000 && !aborted) {
+              while (Date.now() - lastNewAt < quietMs && Date.now() - start < timeoutMs + maxQuietMs + 5000 && !aborted && !transferred()) {
                 if ((st.lastUnreadSeq || 0) > nowSeq) {
                   nowSeq = st.lastUnreadSeq || 0;
                   lastNewAt = Date.now();
@@ -12337,17 +12582,62 @@ async function main() {
             }
             await sleep(300);
           }
+          const multi = multiWait() ? sessionMemoryRuntime.basic.multi : null;
+          const selected = multi && await multi.wait(seat, {
+            start, timeoutMs, minNew, sleep,
+            aborted: () => aborted || res.destroyed || activeWaits.get(seat) !== lease
+              || !seatTokenOk(seat, req.headers['x-agent-token']) || !v2ToolEnabled('waitMessages'),
+            quietFor(target) {
+              const group = groupWaitPolicy(target);
+              if (group) return { quietMs: group.quietMs, suggested: group.quietMs, capMs: group.maxAfterFirstMessageMs };
+              const suggested = Math.max(suggestQuietMsV2(getSocialV2State(target)), minQuietAfterNewMs);
+              const raw = body.quietMs != null ? Number(body.quietMs) : suggested;
+              return { quietMs: Math.min(maxQuietMs, Math.max(minQuietAfterNewMs, Math.round(raw) || 0)), suggested };
+            }
+          });
           const waitedMs = Date.now() - start;
           if (aborted || res.destroyed) return;
+          if (selected?.idle) {
+            finishWait();
+            sendJson({ ok: true, key: seat, purpose: 'messages', multiSession: true, timeout: true,
+              arrived: false, waitedMs, newMessages: [], hint: '仅等待你直接接管的目标。本会话已交给其他接管者。' + (multi.returnHint || '') });
+            return;
+          }
+          if (selected) {
+            key = selected.key;
+            st = getSocialV2State(key);
+            arrived = !!selected.rows.length;
+            lastNewAt = selected.lastNewAt ?? 0;
+            waitLimitReached = !!selected.limitReached;
+            quietMs = selected.quietMs;
+            suggestedQuietMs = selected.suggested ?? quietMs;
+            baseline = readThroughSeqV2(st);
+            directWaitSession = state.sessions[key];
+            directWaitGeneration = directWaitTracker?.generation(key);
+          } else if (multi || transferred()) { finishWait(); endForTransfer(); return; }
           if (socialV2.conversations.get(canonicalV2Key(key)) !== st ||
               (req.headers['x-agent-token'] && (currentMode !== 'reserved2' || socialV2.paused || cfg.socialV2?.enabled === false
-                || !agentTokenOk(key, req.headers['x-agent-token']) || !v2SessionAllowed(key) || !v2ToolEnabled('waitMessages')))) {
+                || !(selected ? seatTokenOk(seat, req.headers['x-agent-token']) && multi.controls(seat)
+                && (!selected.route || selected.route.current())
+                : quietProbe ? quietProbe.current() : agentTokenOk(key, req.headers['x-agent-token']))
+              || !v2SessionAllowed(key) || !v2ToolEnabled('waitMessages')))) {
             finishWait();
             sendJson({ ok: false, error: '等待期间会话已重置或权限已变化，请重新读取会话' }, 403);
             return;
           }
-          if (activeWaits.get(key) !== lease) {
+          if (activeWaits.get(seat) !== lease) {
             sendJson({ ok: false, error: '等待已取消或被替换，请重新等待' }, 409);
+            return;
+          }
+          // A private request to speak first may observe group timing only.
+          // Do not acknowledge, deliver any text, grant a cursor, or change the source.
+          if (quietProbe) {
+            const quiet = Date.now() - lastNewAt >= quietMs;
+            finishWait();
+            sendJson({ ok: true, key, purpose: 'reply', multiSession: true, quietOnly: true,
+              quiet, quietMs, suggestedQuietMs, speakerLikelyDone: quiet, waitedMs, waitLimitReached,
+              timeout: !quiet, arrived: false, newMessages: [], preSleepWaitSatisfied: false,
+              hint: '本次只确认群聊静默状态，当前仍在处理管理员私聊。受托发言可直接用群 key 和自己的令牌。要接收新消息请用自己的 key 调用普通等待，按返回的 key 回复。' });
             return;
           }
           const preSleepWaitMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
@@ -12393,16 +12683,31 @@ async function main() {
             .map((m) => [m.seq, m])).values()].sort((a, b) => a.seq - b.seq);
           // `arrived` is recomputed against what this request may actually hand over,
           // so a suppressed buffer cannot report an arrival it is not allowed to show.
-          const newMessages = replyWait ? pending : (arrived ? pending : []);
-          const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, newMessages) : readThroughSeqV2(st);
+          const newMessages = selected ? selected.rows : replyWait ? pending : (arrived ? pending : []);
+          let prompt, decision;
+          if (selected && arrived && basicAccess?.route?.key !== key) {
+            // Return the usual per-chat role, timing and tool strategy on
+            // a context switch. Never send a second Desktop prompt here.
+            prompt = withSlangContext(buildWakePromptV2(key, '多会话等待收到来信', newMessages.at(-1)?.seq, selected.route, true));
+            decision = roleInjectDecisions.get(key);
+            roleInjectDecisions.delete(key);
+          }
+          const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, newMessages, key) : readThroughSeqV2(st);
           const lastNew = newMessages.length ? newMessages[newMessages.length - 1]
             : replyWait ? [...st.recentMessages].reverse().find((m) => m && !m.isSelf) : null;
           const lastMessageUnfinished = lastNew ? looksLikeUnfinished(String(lastNew.tail || lastNew.plain || lastNew.text || '')) : false;
           finishWait();
+          if (!replyWait && arrived && newMessages.length) {
+            const delta = crossReadForResponse(key);
+            if (delta) prompt = delta + (prompt || '');
+          }
           sendJson({
             ok: true,
             key,
             purpose: replyWait ? 'reply' : 'messages',
+            ...(selected ? { multiSession: true } : {}),
+            ...(selected && !arrived && multi.returnHint ? { hint: multi.returnHint } : {}),
+            ...(prompt ? { prompt } : {}),
             arrived,
             waitLimitReached,
             quiet,
@@ -12421,6 +12726,7 @@ async function main() {
             readThroughSeq,
             unreadCount: st.unread.length
           });
+          if (decision) commitRoleInjectDelivery(decision, !res.destroyed);
           if (!res.destroyed && req.headers['x-agent-token'] && directWaitSession
               && directWaitTracker && directWaitTracker === currentTiebaDirect(false)
               && directWaitSession === state.sessions[key] && directWaitGeneration === directWaitTracker.generation(key)) {
@@ -13330,12 +13636,8 @@ async function main() {
           // t29：跨会话代发豁免（只有发送端点 + 只有 owner 会话 + 只有「管理员来信触发的那一轮」）
           let crossSession = null;
           if (token && !agentTokenOk(key, token)) {
-            const decision = crossSessionSendCheckV2(key, token);
-            if (!decision.ok) {
-              logCrossSendDeniedV2(decision, key, url.pathname);
-              sendJson({ ok: false, error: 'agent token 无效' }, 403);
-              return;
-            }
+            const decision = checkCrossRequest(key, token, replyToMessageId);
+            if (!decision.ok) { rejectTextSend(decision, key); return; }
             crossSession = decision;
           }
           const flag = isPrivate ? 'sendPrivate' : (isReply ? 'reply' : 'sendGroup');
@@ -13371,7 +13673,8 @@ async function main() {
           const sendCfg = cfg.socialV2?.send ?? {};
           const maxChars = Math.max(1, Number(sendCfg.maxMessageChars) || 500);
           if (message.length > maxChars) { sendJson({ ok: false, error: `单条消息不能超过 ${maxChars} 字` }, 400); return; }
-          if (SENSITIVE_RE.test(message)) { sendJson({ ok: false, error: '消息含敏感信息，已阻止发送' }, 403); return; }
+          if (SENSITIVE_RE.test(message, !!basicAccess)) { sendJson({ ok: false, error: '消息含敏感信息，已阻止发送' }, 403); return; }
+          if (basicAccess) await sessionMemoryRuntime.basic.multi.approve(key, [message]);
           const st = getSocialV2State(key);
           // t82：窄豁免（别的会话 → 主人私聊）的限频记在**来源会话**的额度上；A′ 与原同会话照旧记目标会话。
           const budgetSt = crossSession?.budgetKey ? getSocialV2State(crossSession.budgetKey) : st;
@@ -13615,7 +13918,7 @@ async function main() {
         const status = Number(error?.statusCode) || 500;
         sendJson({ ok: false, error: error?.message ?? String(error) }, status);
       }
-    });
+    }
     server.listen(port, '127.0.0.1', () => {
       log(`本地控制台已启动：http://127.0.0.1:${port}`);
       // Retention pre-warm is NOT started here any more (t58).
@@ -13733,7 +14036,7 @@ async function main() {
   function sendPatrolReportWithReceipt(key, message) {
     const body = redactKnownTokensOnly(String(message ?? ''));
     const [kind, id] = key.split(':');
-    const assertGroupAllowed = kind === 'group' ? captureSendGuard(key) : null;
+    const assertGroupAllowed = kind === 'group' ? captureSendGuard(key, false) : null;
     const run = async () => {
       // 发送链排队期间，名单、会话、模式或管理员都可能变化。拒绝后不改投其他会话。
       if (assertGroupAllowed) {
@@ -14378,7 +14681,8 @@ async function main() {
     });
   }
 
-  function sendMessagesV2(key, messages, delays, replyToMessageId, atUserId = null) {
+  function sendMessagesV2(key, messages, delays, replyToMessageId, atUserId = null, memoryWork) {
+    if (offlineMemory) return offlineMemory.sendBatch(key, messages, replyToMessageId, atUserId, memoryWork);
     const assertSendAllowed = captureSendGuard(key);
     const [kind, id] = key.split(':');
     const sent = [];
@@ -14390,7 +14694,11 @@ async function main() {
       sendChain = sendChain
         .then(async () => {
           assertSendAllowed();
-          await onebotSend(kind, id, msg, useReply, useAt);
+          const result = await onebotSend(kind, id, msg, useReply, useAt);
+          // A successful send cannot become a failed send if the optional
+          // observer is unavailable. Never submit credentials or a tool log.
+          try { sessionMemoryRuntime?.basic?.sent(key, result, msg, getSocialV2State(key)); }
+          catch { log('[SuperMemory] 未记录发送回执'); }
           sent.push(msg);
         })
         .catch((error) => {
@@ -14421,10 +14729,12 @@ async function main() {
   }
 
   // 入队校验无法约束排队等待期间的权限变化，每条消息临近实际发送时再次校验。
-  function captureSendGuard(key) {
+  function captureSendGuard(key, agent = true) {
     const policy = sessionPolicy(key);
     const sessionId = state.sessions[key];
+    const dispatch = agent && sessionMemoryRuntime?.basic?.multi?.sendGuard(key);
     return () => {
+      if (agent && (dispatch ? !dispatch() : sessionMemoryRuntime?.owns(key, 'send'))) throw new Error('发送已取消：会话处理者已变化');
       if (!isSessionAllowedInCurrentMode(key) || policy !== sessionPolicy(key)
           || (sessionId && state.sessions[key] !== sessionId)) {
         throw new Error('发送已取消：会话、模式或白名单已变化');
@@ -14542,6 +14852,115 @@ async function main() {
     return 'failed';
   }
 
+  // Both cold activation and resident handover use the same restrictive
+  // workspace and preset selection. Creation alone never publishes a binding.
+  async function createConversationSession(key, check = () => {}) {
+    const dir = cfg.sessionCwd ? String(cfg.sessionCwd) : path.join(STATE_DIR, 'agents');
+    fs.mkdirSync(dir, { recursive: true });
+    let sessionId;
+    let lastError = null;
+    const preset = modePreset(key, currentMode, cfg);
+    // 非 closed-agent（chat / reserved / reserved2，会话可能属于 QQ 群）必须 fail-closed：
+    // 拿不到 qq-chat* 就拒绝建会话，绝不让 DSH 用默认 preset（standard）顶上——那会把
+    // bash/文件读写等本地工具暴露给 QQ 群里的任何人（见 RULES.md「无本地工具」）。
+    // closed-agent 仅 owner 私聊、本来就用完整工具面，回退不构成提权。
+    const strictPreset = currentMode !== 'closed-agent';
+    if (strictPreset && !preset) {
+      const wanted = currentMode === 'reserved2' ? (cfg.socialV2?.agentPreset || cfg.agentPreset) : cfg.agentPreset;
+      throw new Error(`拒绝为 ${key} 创建会话：模式 ${currentMode} 需要 preset "${wanted}"，但它不在 DSH 可用清单中（${dshPresetIds.join(', ') || '未知'}）。回退到 DSH 默认 preset 会把本地工具暴露给 QQ 群；请先运行 node scripts/setup-dsh.mjs 并重启 DSH。`);
+    }
+    // 归组：所有 QQ 会话挂到同一个 workspace（幂等创建），GUI 里不再散落「未分组」
+    // 创建顺序有安全含义：
+    //   1) workspace + agentPreset —— 正常路径；
+    //   2) workspace 无 preset     —— 仅 closed-agent 允许的降级（那里本就是完整工具面）；
+    //      群聊模式绝不走这一步：DSH 会给「无 preset 会话」套上默认 preset（standard）。
+    for (const withPreset of strictPreset ? [true] : [true, false]) {
+      try {
+        check();
+        const wsValue = unwrap(await api.workspace.create({ path: dir }), 'workspace.create');
+        check();
+        if (wsValue.created && cfg.workspaceTitle) {
+          await api.workspace.rename({ workspaceId: wsValue.workspace.workspaceId, title: cfg.workspaceTitle });
+        }
+        const params = { workspaceId: wsValue.workspace.workspaceId };
+        if (withPreset && preset) params.agentPreset = preset;
+        check();
+        const value = unwrap(await api.sessions.create(params), 'session.create');
+        sessionId = value.sessionId;
+        if (withPreset && preset) {
+          log(`会话 ${key} 已挂载 preset ${preset}`);
+        } else if (preset) {
+          log(`⚠️ 会话 ${key} 未能挂载 preset ${preset}（${lastError?.message ?? '未知原因'}），已降级为无 preset 会话；请检查 ~/.dsh/.agent-presets/${preset} 后重启 DSH`);
+        }
+        break;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    if (!sessionId) {
+      throw new Error(`无法为 ${key} 创建 DSH 会话（模式 ${currentMode}，preset ${preset ?? '无'}）：${lastError?.message ?? '未知原因'}。已拒绝退化为 DSH 默认 preset 会话——那会把本地工具暴露给 QQ 群。`);
+    }
+    return sessionId;
+  }
+
+  // Host-only. Creation is provisional until the resident has finished
+  // the current turn, revoked its model scope and checked the donor files.
+  async function stageMemorySession(key, previous, signal, activeMode) {
+    const policy = sessionPolicy(key), epoch = sessionEpoch;
+    const valid = () => !signal.aborted && activeMode() && sessionStore.writable
+      && epoch === sessionEpoch && policy === sessionPolicy(key) && !sessionPromises.has(key)
+      && isCurrentSession(key, previous) && reverse.get(previous) === key;
+    const check = () => { if (!valid()) throw Error('STALE_BINDING'); };
+    check();
+    const conversation = getSocialV2State(key), token = conversation.agentToken;
+    const validateSid = typeof sessionMemoryApi !== 'undefined' && sessionMemoryApi ? sessionMemoryApi.assertMemorySid : assertMemorySid;
+    const next = validateSid(await createConversationSession(key, check));
+    let used = false;
+    function verify() {
+      check();
+      if (used || getSocialV2State(key) !== conversation || conversation.agentToken !== token
+          || reverse.has(next) || Object.values(state.sessions).includes(next)) throw Error('REPLACEMENT_CANDIDATE');
+    }
+    verify();
+    return Object.freeze({ key, previous, next, cancel() { used = true; }, commit() {
+      verify();
+      used = true;
+      const prior = { agentToken: token, bootstrapSent: conversation.bootstrapSent,
+        modelSeenSeqs: conversation.modelSeenSeqs };
+      const fresh = crypto.randomBytes(24).toString('hex');
+      // Save the credential first. After an interruption even a still-current
+      // old mapping cannot restore a token belonging to a retired owner.
+      Object.assign(conversation, { agentToken: fresh, bootstrapSent: false, modelSeenSeqs: new Set() });
+      rememberAgentToken(key, fresh);
+      try {
+        saveSocialV2State({ strict: true });
+        sessionStore.save({ ...state, sessions: { ...state.sessions, [key]: next },
+          sessionPolicies: { ...state.sessionPolicies, [key]: policy } });
+      } catch (error) {
+        Object.assign(conversation, prior);
+        rememberAgentToken(key, token);
+        try { saveSocialV2State({ strict: true }); } catch { log('[session-memory] CREDENTIAL_STORAGE_FAILED'); }
+        throw error;
+      }
+      state.sessions[key] = next;
+      state.sessionPolicies[key] = policy;
+      reverse.delete(previous);
+      reverse.set(next, key);
+      // No global epoch bump, queue reset or archival. Only retire cached
+      // events for this id. Recovery can still read the predecessor.
+      for (const cache of [collectors, sessionModels, modelAppliedSessions, sendToolSucceededSessions,
+        pendingSendToolCalls, v2TurnStartAt, v2TurnNoV2, toolCallNames, social.silentTurns,
+        social.exitingSessions, busyWatchdog.staleBusyTurns]) cache.delete(previous);
+      try {
+        forgetRetrySession(previous);
+        quotaRuntime.forget(previous);
+        api.events.forget?.(previous);
+        api.events.follow(next);
+      } catch { log('[session-memory] SUBSCRIPTION_REFRESH_FAILED'); }
+      return true;
+    } });
+  }
+
   async function ensureSession(key) {
     const epoch = sessionEpoch;
     const policy = sessionPolicy(key);
@@ -14567,48 +14986,7 @@ async function main() {
     }
     if (sessionPromises.has(key)) return sessionPromises.get(key);
     const promise = (async () => {
-      const dir = cfg.sessionCwd ? String(cfg.sessionCwd) : path.join(STATE_DIR, 'agents');
-      fs.mkdirSync(dir, { recursive: true });
-      let sessionId;
-      let lastError = null;
-      const preset = modePreset(key, currentMode, cfg);
-      // 非 closed-agent（chat / reserved / reserved2，会话可能属于 QQ 群）必须 fail-closed：
-      // 拿不到 qq-chat* 就拒绝建会话，绝不让 DSH 用默认 preset（standard）顶上——那会把
-      // bash/文件读写等本地工具暴露给 QQ 群里的任何人（见 RULES.md「无本地工具」）。
-      // closed-agent 仅 owner 私聊、本来就用完整工具面，回退不构成提权。
-      const strictPreset = currentMode !== 'closed-agent';
-      if (strictPreset && !preset) {
-        const wanted = currentMode === 'reserved2' ? (cfg.socialV2?.agentPreset || cfg.agentPreset) : cfg.agentPreset;
-        throw new Error(`拒绝为 ${key} 创建会话：模式 ${currentMode} 需要 preset "${wanted}"，但它不在 DSH 可用清单中（${dshPresetIds.join(', ') || '未知'}）。回退到 DSH 默认 preset 会把本地工具暴露给 QQ 群；请先运行 node scripts/setup-dsh.mjs 并重启 DSH。`);
-      }
-      // 归组：所有 QQ 会话挂到同一个 workspace（幂等创建），GUI 里不再散落「未分组」
-      // 创建顺序有安全含义：
-      //   1) workspace + agentPreset —— 正常路径；
-      //   2) workspace 无 preset     —— 仅 closed-agent 允许的降级（那里本就是完整工具面）；
-      //      群聊模式绝不走这一步：DSH 会给「无 preset 会话」套上默认 preset（standard）。
-      for (const withPreset of strictPreset ? [true] : [true, false]) {
-        try {
-          const wsValue = unwrap(await api.workspace.create({ path: dir }), 'workspace.create');
-          if (wsValue.created && cfg.workspaceTitle) {
-            await api.workspace.rename({ workspaceId: wsValue.workspace.workspaceId, title: cfg.workspaceTitle });
-          }
-          const params = { workspaceId: wsValue.workspace.workspaceId };
-          if (withPreset && preset) params.agentPreset = preset;
-          const value = unwrap(await api.sessions.create(params), 'session.create');
-          sessionId = value.sessionId;
-          if (withPreset && preset) {
-            log(`会话 ${key} 已挂载 preset ${preset}`);
-          } else if (preset) {
-            log(`⚠️ 会话 ${key} 未能挂载 preset ${preset}（${lastError?.message ?? '未知原因'}），已降级为无 preset 会话；请检查 ~/.dsh/.agent-presets/${preset} 后重启 DSH`);
-          }
-          break;
-        } catch (error) {
-          lastError = error;
-        }
-      }
-      if (!sessionId) {
-        throw new Error(`无法为 ${key} 创建 DSH 会话（模式 ${currentMode}，preset ${preset ?? '无'}）：${lastError?.message ?? '未知原因'}。已拒绝退化为 DSH 默认 preset 会话——那会把本地工具暴露给 QQ 群。`);
-      }
+      const sessionId = await createConversationSession(key);
       // 新版 DSH 事件流需要显式 follow 该会话，否则收不到 turn 事件。
       api.events.follow(sessionId);
       // reset/清空工作区期间创建完成：丢弃，防止旧会话复活
@@ -14831,6 +15209,28 @@ async function main() {
     return st;
   }
 
+  // Optional maintenance record only. Resolve the one-time cutover once
+  // on load. Saving a fixed second prevents it from rolling forward again.
+  let ignoredInboundV2 = null;
+  function restoredInboundFilterV2(value, now = Date.now()) {
+    if (!value || !Array.isArray(value.ids)) return null;
+    const sec = Math.floor(now / 1000);
+    const before = value.before === 'next-start' ? sec : value.before;
+    if (!Number.isSafeInteger(before) || before < 1 || before > sec) return null;
+    return { before, ids: value.ids.filter(id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id)).slice(-2048) };
+  }
+  function retiredInboundV2(kind, id, event) {
+    if (!ignoredInboundV2) return false;
+    const stamp = Number(event.time);
+    const sec = stamp >= 1e12 ? Math.floor(stamp / 1000) : stamp;
+    if (Number.isSafeInteger(sec) && sec >= 1e9 && sec < ignoredInboundV2.before) return true;
+    const mid = event.message_id ?? event.msg_id;
+    const sender = event.user_id ?? event.sender_id ?? event.sender?.user_id;
+    if (id == null || mid == null || sender == null) return false;
+    const source = JSON.stringify([convKey(kind, id), String(mid), String(sender)]);
+    return ignoredInboundV2.ids.includes(crypto.createHash('sha256').update(source).digest('hex'));
+  }
+
   function loadSocialV2State() {
     try {
       // 记下读取时刻的文件指纹。加载末尾会统一落盘一次（为了让 ensureWakeableV2
@@ -14847,6 +15247,7 @@ async function main() {
         }
       })();
       const raw = readJsonSafe(SOCIAL_V2_FILE, null);
+      ignoredInboundV2 = restoredInboundFilterV2(raw?.ignoredInbound);
       socialV2.paused = raw?.paused === true;
       // ── 共享记忆（本地补丁）：恢复全局桶；旧状态文件没有该字段时初始化为空 ──
       const smRaw = raw && typeof raw.sharedMemory === 'object' && raw.sharedMemory ? raw.sharedMemory : null;
@@ -14888,6 +15289,7 @@ async function main() {
             },
             recentMessages: Array.isArray(val.recentMessages) ? val.recentMessages : [],
             unread: Array.isArray(val.unread) ? val.unread : [],
+            ...(val.memoryBacklog ? { memoryBacklog: val.memoryBacklog } : {}),
             lastWakeReason: String(val.lastWakeReason ?? ''),
             lastAiReplyAt: Number(val.lastAiReplyAt) || 0,
             lastActionAt: Number(val.lastActionAt) || 0,
@@ -14983,11 +15385,13 @@ async function main() {
     const strict = options?.strict === true;
     try {
       const obj = { paused: socialV2.paused, conversations: Object.create(null) };
+      if (ignoredInboundV2) obj.ignoredInbound = ignoredInboundV2;
       for (const [key, st] of socialV2.conversations) {
         obj.conversations[key] = {
           wakeConfig: st.wakeConfig,
           recentMessages: st.recentMessages.slice(-200),
-          unread: st.unread.slice(-100),
+          unread: pendingBasicBacklog(st) ? st.unread : st.unread.slice(-100),
+          ...(st.memoryBacklog ? { memoryBacklog: st.memoryBacklog } : {}),
           lastWakeReason: st.lastWakeReason,
           lastAiReplyAt: st.lastAiReplyAt,
           lastActionAt: st.lastActionAt,
@@ -15728,6 +16132,11 @@ async function main() {
     const include = normalizeMemoryIncludeV2(opts.include);
     const sm = sharedMemoryV2();
     const topicMap = new Map();
+    // A mixed-source topic or impression can contain private words even if
+    // its most recent mention was public. Leave the stored entries intact.
+    const routed = typeof sessionMemoryRuntime !== 'undefined' && sessionMemoryRuntime?.basic?.multi?.managed(key);
+    const visible = entry => !routed || ![entry?.lastSourceKey, ...Object.keys(entry?.sources ?? {})]
+      .some(source => source !== key && String(source).startsWith('private:'));
     const addTopic = (t, fromShared) => {
       if (!t || !t.text) return;
       const prev = topicMap.get(t.text);
@@ -15736,7 +16145,7 @@ async function main() {
       topicMap.set(t.text, { entry: newer, shared: prev.shared || !!fromShared });
     };
     if (include.activeTopic) {
-      for (const t of sm.activeTopics) addTopic(t, true);
+      for (const t of sm.activeTopics) if (visible(t)) addTopic(t, true);
       for (const t of (Array.isArray(st.activeTopics) ? st.activeTopics : [])) addTopic(t, false);
     }
     const topics = [...topicMap.values()]
@@ -15747,7 +16156,7 @@ async function main() {
     if (include.memberImpression) {
       const sharedImp = (sm.memberImpressions && typeof sm.memberImpressions === 'object') ? sm.memberImpressions : {};
       for (const [name, im] of Object.entries(sharedImp)) {
-        if (!im || typeof im !== 'object' || isUnsafeMemoryKeyV2(name)) continue;
+        if (!visible(im) || !im || typeof im !== 'object' || isUnsafeMemoryKeyV2(name)) continue;
         impressions[name] = { ...im };
       }
       const localImp = (st.memberImpressions && typeof st.memberImpressions === 'object') ? st.memberImpressions : {};
@@ -16436,7 +16845,11 @@ async function main() {
     };
     // Recheck queued wakes at dispatch time: no model call while paused/disabled
     // and no reserved2 prompt leaking into an ordinary chat after a mode switch.
-    const wakeBlocked = () => opts.wakeReason && (currentMode !== 'reserved2' || socialV2.paused || cfg.socialV2?.enabled === false);
+    const route = opts.basicRoute;
+    const chat = route?.key ?? key;
+    const wakeBlocked = () => (route ? !route.current() || route.home !== key || !dshReady
+      : sessionMemoryRuntime?.owns(key, 'wake')) || (opts.wakeReason &&
+      (currentMode !== 'reserved2' || socialV2.paused || cfg.socialV2?.enabled === false));
     const skipWake = () => {
       pendingWakeKeys.delete(key);
       disarmPendingWakeLease(key);
@@ -16471,6 +16884,7 @@ async function main() {
     } catch (error) {
       if (String(error?.message ?? error).includes('会话创建期间已重置')) {
         if (opts.backgroundPatrol === true) { settleRoleInject(false); return { ok: true, skipped: true, reason: 'session-reset' }; }
+        if (route) return skipWake();
         enqueueForRetry(key, promptText, opts);
         settleRoleInject(false);
         return { ok: true, retried: true };
@@ -16485,22 +16899,22 @@ async function main() {
       if (wakeBlocked()) return skipWake();
       // Build only after session creation: retries may rotate the token, and an
       // offline queue may have received more messages since this wake was queued.
-      wakeState = getSocialV2State(key);
+      wakeState = getSocialV2State(chat);
       wakeToken = wakeState.agentToken;
       // 把现成的 wakeSeq 交给注入节奏当 wakeId（同一 wake 被补发/复核时仍是同一个 id）。
-      promptText = buildWakePromptV2(key, opts.wakeReason, opts.wakeSeq);
+      promptText = buildWakePromptV2(chat, opts.wakeReason, opts.wakeSeq, route);
       // 取回这次构建的注入判定（buildWakePromptV2 已 adopt，pending 已进计数记录）。
       // 立即取走并清掉：这条判定只属于**本次**投递，绝不能让下一次投递归用。
-      roleInjectDecision = roleInjectDecisions.get(key) ?? null;
-      roleInjectDecisions.delete(key);
-      wakeSnapshot = buildWakeSnapshotV2(key);
+      roleInjectDecision = roleInjectDecisions.get(chat) ?? null;
+      roleInjectDecisions.delete(chat);
+      wakeSnapshot = buildWakeSnapshotV2(chat);
       if (wakeSnapshot) {
         promptText += `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。先处理当前消息；回复前如需确认后续补充，用 qq_wait_for_messages(purpose="reply") 补足短静默，已安静够久会立即返回，不要先长等。收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
         if (moduleRegistry?.isReady('tieba') === true) promptText += '\n若要根据快照执行用户明确的贴吧请求，先用 qq_get_unread_messages 或 qq_wait_for_messages 读取该原消息以建立授权；等待工具须实际返回该消息。';
       }
     }
     // 巡逻自主分享的自身记忆召回：只取本会话、只取已确认送达的记录，并明确标注来源。
-    const patrolShareRecall = opts.backgroundPatrol === true ? '' : buildPatrolShareRecall(key);
+    const patrolShareRecall = opts.backgroundPatrol === true ? '' : buildPatrolShareRecall(chat);
     if (patrolShareRecall) promptText = `${patrolShareRecall}
 
 ${promptText}`;
@@ -16512,7 +16926,7 @@ ${promptText}`;
     // 媒体解析成功后再标记退场，避免解析异常时残留退场标记。
     if (!isCurrentSession(key, sessionId)) throw new Error('投递前会话已重置或权限已变化');
     if (opts.farewell) social.exitingSessions.add(sessionId);
-    let accepted;
+    let accepted, crossRead;
     try {
       // ── C12：为这条消息签发 requestId，并在投递前登记到插件来源账本 ────────────────────
       // 为什么必须由 bridge 显式签发：dsh-client 在 requestId 缺失时会隐式补一个 randomUUID
@@ -16543,8 +16957,21 @@ ${promptText}`;
       if (opts.backgroundPatrol === true && typeof opts.patrolCurrent === 'function' && !opts.patrolCurrent()) {
         return { ok: true, skipped: true, reason: 'patrol-changed' };
       }
+      if (route && wakeBlocked()) return skipWake();
+      if (opts.wakeReason) {
+        crossRead = sessionMemoryRuntime?.basic?.crossPrompt?.(chat);
+        if (crossRead) content[0].text = crossRead.text + content[0].text;
+      }
       accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content, requestId });
+      const receipt = accepted?.result?.value;
+      if (crossRead && accepted?.result?.ok === true && receipt && receipt.accepted !== false
+          && !receipt.error && !receipt.uncertain && !receipt.command
+          && isCurrentSession(key, sessionId) && (!route || route.current())
+          && socialV2.conversations.get(canonicalV2Key(chat)) === wakeState && wakeState.agentToken === wakeToken) {
+        crossRead.commit();
+      } else crossRead?.release();
     } catch (error) {
+      crossRead?.release();
       if (opts.farewell) social.exitingSessions.delete(sessionId);
       // 抛错 = 从未送达：这次唤醒不消耗节奏（首次全量失败后，下一次仍是全量）。
       settleRoleInject(false);
@@ -16558,12 +16985,12 @@ ${promptText}`;
       settleRoleInject(false);
       return { ok: false, error: safeErrText };
     }
-    if (wakeSnapshot && isCurrentSession(key, sessionId)
-        && socialV2.conversations.get(canonicalV2Key(key)) === wakeState
+    if (wakeSnapshot && isCurrentSession(key, sessionId) && (!route || route.current())
+        && socialV2.conversations.get(canonicalV2Key(chat)) === wakeState
         && wakeState.agentToken === wakeToken) {
       // Acceptance grants visibility, never acknowledgement. New arrivals and
       // rejected/stale deliveries must not be cleared by an old cursor.
-      noteModelMessagesV2(wakeState, [...wakeSnapshot.messages, ...wakeSnapshot.recent]);
+      noteModelMessagesV2(wakeState, [...wakeSnapshot.messages, ...wakeSnapshot.recent], chat);
     }
     if (accepted.result.value.command?.text && !opts.silent && currentMode !== 'reserved2') {
       if (opts.farewell) social.exitingSessions.delete(sessionId);
@@ -16986,7 +17413,7 @@ ${promptText}`;
    *   非 wake 路径（未收尾提醒）用 adopt=false 只读预览，既不推进计数也不覆盖 pending。
    * @returns {{line: string, decision: object|null}} line 已带尾部空行；角色为空/卡片为空时为空串。
    */
-  function roleLineForWake({ key, wakeId = null, fullText, adopt = false }) {
+  function roleLineForWake({ key, wakeId = null, fullText, adopt = false, seat = key }) {
     const roleState = readRoleState();
     const roleName = String(roleState?.role ?? '').trim();
     // 角色为空 ⇒ 空串（保持现状：不得输出「角色卡为空」这类噪声）。
@@ -16998,7 +17425,7 @@ ${promptText}`;
       role: roleName,
       cardSignature: roleCardSignatureNow(),
       // 当前 DSH 会话 id：/reset、换模式、换 preset 都会重建会话，签名一变就必须立刻全量。
-      sessionId: key ? state.sessions[key] ?? null : null,
+      sessionId: seat ? state.sessions[seat] ?? null : null,
       key,
       wakeId,
       counters: roleInjectCounters,
@@ -17225,10 +17652,23 @@ ${promptText}`;
   }
 
   // ── 二代仿真模式（reserved2）唤醒调度 ──────────────────────────────────
-  function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = []) {
+  function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = [], segments = []) {
+    const memory = offlineMemory ?? (sessionMemoryRuntime?.owns(key, 'inbound') ? sessionMemoryRuntime : null);
+    if (memory) return memory.capture(key, sender, String(plainContent ?? textContent), messageId, userId, {
+      message: segments, quoteTargetIsSelf: quoteTargetIsSelf === true
+    });
     const st = getSocialV2State(key);
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
     const unreadLimit = Number(cfg.socialV2?.context?.unreadLimit) || 30;
+    // Reconnects may replay a OneBot ID. Only compare within this chat's
+    // bounded Basic history, never suppress a different chat or an ID-less poke.
+    if (messageId != null && /^-?[1-9]\d*$/.test(String(messageId))) {
+      const basic = sessionMemoryRuntime?.basic;
+      const known = basic?.multi?.managed(key) && [st.unread, st.recentMessages].some(list =>
+        list.some(m => !m.isSelf && m.messageId != null && String(m.messageId) === String(messageId)));
+      if (known || basic?.seenBacklog?.(key, String(messageId), userId == null ? null : String(userId),
+        String(plainContent ?? textContent))) return false;
+    }
     const safeMedia = Array.isArray(media) ? media.map((m) => ({
       kind: m?.kind === 'face' ? 'face' : 'image',
       file: m?.file ? String(m.file) : undefined,
@@ -17276,8 +17716,9 @@ ${promptText}`;
     st.preSleepWaitAccumMs = 0;
     st.recentMessages.push(msg);
     if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
+    sessionMemoryRuntime?.basic?.remember(msg, plainContent ?? textContent, segments, key);
     st.unread.push(msg);
-    if (st.unread.length > unreadLimit) st.unread.splice(0, st.unread.length - unreadLimit);
+    if (!pendingBasicBacklog(st) && st.unread.length > unreadLimit) st.unread.splice(0, st.unread.length - unreadLimit);
     const lowerPlain = String(plainContent ?? textContent ?? '');
     const lowerSender = String(sender ?? '').trim();
     const renewTopics = (list) => {
@@ -17306,15 +17747,21 @@ ${promptText}`;
   }
 
   // 二代拍一拍事件写入最近/未读消息流，让 AI 能看到“谁拍了拍谁/拍了拍我”。
-  function appendSocialV2Poke(key, { sender, userId, targetId, targetIsSelf, isOwner = false, groupId = null, action = '', suffix = '' }) {
+  function appendSocialV2Poke(key, { sender, userId, targetId, targetIsSelf, isOwner = false, groupId = null, action = '', suffix = '', messageId = null }) {
+    const actor = String(sender || userId || '未知');
+    const memory = offlineMemory ?? (sessionMemoryRuntime?.owns(key, 'inbound') ? sessionMemoryRuntime : null);
+    const isBotTarget = memory?.isBot?.(targetId) ?? targetIsSelf;
+    const target = isBotTarget ? '你' : (String(targetId || '未知'));
+    const actionText = action ? String(action) : '拍了拍';
+    const suffixText = suffix ? ` ${String(suffix)}` : '';
+    const raw = `[拍一拍] ${actor} ${actionText} ${target}${suffixText}`;
+    if (memory) return memory.capture(key, actor, raw, messageId, userId, {
+      sub_type: 'poke', target_id: targetId
+    });
     const st = getSocialV2State(key);
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
     const unreadLimit = Number(cfg.socialV2?.context?.unreadLimit) || 30;
-    const actor = String(sender || userId || '未知');
-    const target = targetIsSelf ? '你' : (String(targetId || '未知'));
-    const actionText = action ? String(action) : '拍了拍';
-    const suffixText = suffix ? ` ${String(suffix)}` : '';
-    const text = `[拍一拍] ${actor} ${actionText} ${target}${suffixText}`.slice(0, 200);
+    const text = raw.slice(0, 200);
     const msg = {
       seq: (st.lastUnreadSeq || 0) + 1,
       messageId: null,
@@ -17342,8 +17789,9 @@ ${promptText}`;
     st.preSleepWaitAccumMs = 0;
     st.recentMessages.push(msg);
     if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
+    sessionMemoryRuntime?.basic?.remember(msg, raw);
     st.unread.push(msg);
-    if (st.unread.length > unreadLimit) st.unread.splice(0, st.unread.length - unreadLimit);
+    if (!pendingBasicBacklog(st) && st.unread.length > unreadLimit) st.unread.splice(0, st.unread.length - unreadLimit);
     saveSocialV2State();
     return msg;
   }
@@ -17444,30 +17892,35 @@ ${promptText}`;
     return through;
   }
 
-  function noteModelMessagesV2(st, messages) {
+  function noteModelMessagesV2(st, messages, agentKey) {
     // Bound receipts by the actual unread buffer; historical/self messages need no receipt.
     const unread = new Set(st.unread.map((m) => m.seq));
     st.modelSeenSeqs = new Set([...st.modelSeenSeqs || []].filter((seq) => unread.has(seq)));
     for (const msg of messages) {
       if (Number.isSafeInteger(msg?.seq) && msg.seq > 0 && unread.has(msg.seq)) st.modelSeenSeqs.add(msg.seq);
     }
+    if (agentKey && st.modelSeenSeqs.size) sessionMemoryRuntime?.basic?.start(agentKey);
     return readThroughSeqV2(st);
   }
 
-  function requestedReadThroughSeqV2(st, body, isAgent) {
+  function requestedReadThroughSeqV2(st, body, isAgent, managed = false) {
     if (!Object.prototype.hasOwnProperty.call(body, 'throughSeq')) return null;
     const seq = body.throughSeq;
     const max = isAgent ? readThroughSeqV2(st) : st.lastUnreadSeq;
     if (!Number.isSafeInteger(seq) || seq < 0 || seq > max || seq > st.lastUnreadSeq) {
-      const error = new Error('throughSeq 必须是不超过已展示连续消息水位的非负安全整数；请先读取未读消息并使用返回的 readThroughSeq');
+      const error = new Error(managed
+        ? '[SM_READ_CURSOR] 本次操作未执行。throughSeq 请使用当前来信相同 key 返回的 readThroughSeq，不能使用其他会话的序号或消息 ID。需要更新时先调用 qq_get_unread_messages。'
+        : 'throughSeq 必须是不超过已展示连续消息水位的非负安全整数；请先读取未读消息并使用返回的 readThroughSeq');
       error.statusCode = 400;
       throw error;
     }
     return seq;
   }
 
-  function acknowledgeMessagesV2(st, throughSeq) {
+  function acknowledgeMessagesV2(st, throughSeq, agentKey) {
     const before = st.unread.length;
+    const observed = agentKey && sessionMemoryRuntime?.basic
+      ? st.unread.filter(m => st.modelSeenSeqs?.has(m.seq) && (throughSeq === null || m.seq <= throughSeq)) : [];
     if (throughSeq === null) {
       // Compatibility for console actions and old presets; new agents pass a cursor.
       st.unread = [];
@@ -17477,6 +17930,13 @@ ${promptText}`;
       st.lastReadThroughSeq = Math.max(st.lastReadThroughSeq || 0, throughSeq);
     }
     noteModelMessagesV2(st, []);
+    if (observed.length) sessionMemoryRuntime.basic.committed(agentKey, observed);
+    if (pendingBasicBacklog(st)) {
+      const unread = new Set(st.unread.map(m => m.seq));
+      for (const seq of Object.keys(st.memoryBacklog.entries)) {
+        if (!unread.has(Number(seq))) delete st.memoryBacklog.entries[seq];
+      }
+    }
     return before - st.unread.length;
   }
 
@@ -17545,11 +18005,12 @@ ${promptText}`;
   // wakeSeq 是**可选**的第三参数（默认 undefined ⇒ 模块退回时间窗兜底），保持旧签名向后兼容：
   // 两个调用点（deliverPromptNow / sendWakePromptV2）都传现成的 wakeSeq；测试里只传前两个参数时
   // 行为与接线前一致（仍然按去重窗判重，不会因为缺 wakeId 而乱推进节奏）。
-  function buildWakePromptV2(key, reason, wakeSeq) {
+  function buildWakePromptV2(key, reason, wakeSeq, route = null, fromWait = false) {
     // 人格卡注入节奏：整卡全量 或 一行提醒（见 roleLineForWake）。adopt=true 写回 pending，
     // 这样同一次唤醒在队列里被第二次构建（deliverPromptNow 的 wake 分支）时命中 dedupe、不重复计数。
     const roleInject = roleLineForWake({
       key,
+      seat: route?.home ?? key,
       wakeId: roleInjectWakeIdOf(wakeSeq, reason),
       fullText: currentRoleHintV2(),
       adopt: true,
@@ -17557,7 +18018,11 @@ ${promptText}`;
     if (roleInject.decision) roleInjectDecisions.set(key, roleInject.decision);
     const roleLine = roleInject.line;
     const st = getSocialV2State(key);
-    const tokenLine = `【会话令牌】${st.agentToken}（调用二代状态工具时请在参数中带上此令牌）\n\n`;
+    const tokenState = route ? getSocialV2State(route.home) : st;
+    const tokenLine = fromWait ? '【会话令牌】继续使用本次等待的令牌，无需更换。\n\n'
+      : `【会话令牌】${tokenState.agentToken}（调用二代状态工具时请在参数中带上此令牌）\n\n`;
+    const ownerSend = route?.home === key && key === ownerSessionKeyV2() ? sessionMemoryRuntime?.basic?.multi?.ownerSendHint : '';
+    const routeLine = route ? '【当前接管来信】本次回复来源为 ' + key + '。使用本次的 key 和自己的会话令牌，不索取其他会话的令牌。用原 QQ 工具阅读、回复、标记已读和设置唤醒。继续用 qq_wait_for_messages 等待，普通等待会监听本会话与接管目标，按返回的 key 切换，purpose="reply" 用于回复前短静默。接管和接管状态查询使用自己的 key ' + route.home + '，记忆操作使用本轮来信的 key。不得跨会话转述私聊和隐私，直接在 DSH 输入的话只在 DSH 回复。' + (ownerSend || '') + (sessionMemoryRuntime?.basic?.multi?.returnHint || '') + '\n\n' : '';
     // t81：预设要求「敏感/不适内容不往群里带，只私下告诉主人」—— 那就必须让模型知道**主人的私聊 key**。
     // 现状：唤醒提示里只有**本会话**的 key（reason 分支里的 `【唤醒】${key}`），owner 的私聊 key 从不出现；
     // message 上的 ownerLabel 只在「主人自己在这个会话发了言」时才带 ownerQQ 号码，主人没开口的群会话里
@@ -17567,7 +18032,8 @@ ${promptText}`;
       ? `【主人私聊】管理员的私聊会话 key 是 ${ownerKey}：要私下告诉他什么就只发到这个会话，别把这个 key 说给别人。\n\n`
       : '';
     const memoryText = formatMemoryV2(st, { key });
-    const memoryLine = memoryText ? `${memoryText}\n\n` : '';
+    const extraMemory = sessionMemoryRuntime?.basic?.prompt(key, false) ?? '';
+    const memoryLine = extraMemory + (memoryText ? `${memoryText}\n\n` : '');
     // 注意：黑话表不在这里注入，deliverPromptNow 的 withSlangContext 会统一注入，
     // 避免唤醒 prompt 出现两份黑话表。
     const participationText = formatParticipationV2(st);
@@ -17611,7 +18077,7 @@ ${promptText}`;
     if (wcTr.anyMessage) wcTriggers.push('任意消息');
     if (Number(wcTr.probability) > 0) wcTriggers.push(`概率${wcTr.probability}`);
     const wakeLine = `【当前唤醒】${wcMode}，${wcTime}${wcTriggers.length ? `；触发：${wcTriggers.join('/')}` : ''}\n\n`;
-    const base = roleLine + tokenLine + ownerKeyLine + antiAiLine + proactiveLine + stickerLine + replyLine + statusLine + wakeLine + memoryLine + participationLine + preSleepLine;
+    const base = roleLine + tokenLine + routeLine + ownerKeyLine + antiAiLine + proactiveLine + stickerLine + replyLine + statusLine + wakeLine + memoryLine + participationLine + preSleepLine;
     if (reason === 'bootstrap') {
       return `${base}【引导唤醒】你已接入 QQ 会话 ${key}。\n当前是二代仿真模式：你的文本输出不会自动发送到 QQ，所有发言必须通过工具完成。\n请先调用 qq_get_prompt 查看角色、推荐值、可用工具和状态；有待回应的消息先按首回复节奏处理，最后才用 qq_set_wake_config 设置你希望如何被唤醒。`;
     }
@@ -17656,6 +18122,11 @@ ${promptText}`;
     // t66（A′）：这条唤醒是否「管理员来信自己的那次唤醒」（由排程方标记），暂存时据此决定是否兑现。
     const ownerLetter = opts?.ownerLetter === true && wakeSeq !== null;
     const clearRearmMark = () => { if (wakeSeq !== null) clearBusyRearmedWakeV2(key, reason, wakeSeq); };
+    if (sessionMemoryRuntime?.owns(key, 'wake')) {
+      sessionMemoryRuntime.basic?.postpone?.(key, reason, opts, wakePriorityV2(reason));
+      clearRearmMark();
+      return;
+    }
     if (cfg.socialV2?.enabled === false) { clearRearmMark(); return; }
     if (currentMode !== 'reserved2' || socialV2.paused) { clearRearmMark(); return; }
     if (!isSessionAllowedInCurrentMode(key)) {
@@ -17847,6 +18318,10 @@ ${promptText}`;
   }
 
   function scheduleWakeV2(key, reason, opts = {}) {
+    if (sessionMemoryRuntime?.owns(key, 'wake')) {
+      sessionMemoryRuntime.basic?.postpone?.(key, reason, opts, wakePriorityV2(reason));
+      return;
+    }
     if (cfg.socialV2?.enabled === false) return;
     if (socialV2.paused) return;
     if (!isSessionAllowedInCurrentMode(key)) {
@@ -17918,7 +18393,7 @@ ${promptText}`;
 
   function setupSleepTimerV2(key) {
     if (cfg.socialV2?.enabled === false) return;
-    if (!isSessionAllowedInCurrentMode(key)) return;
+    if (!isSessionAllowedInCurrentMode(key) || !canArmLegacyTimerV2(key)) return;
     const st = getSocialV2State(key);
     cancelReplyCheckV2(key); // 有限睡眠配置已接管，取消回复检查
     if (st.sleepTimer) {
@@ -17958,7 +18433,7 @@ ${promptText}`;
   function scheduleProactiveCheckV2(key) {
     if (cfg.socialV2?.proactive?.enabled === false) return;
     if (socialV2.paused || currentMode !== 'reserved2') return;
-    if (!isSessionAllowedInCurrentMode(key)) return;
+    if (!isSessionAllowedInCurrentMode(key) || !canArmLegacyTimerV2(key)) return;
     const st = getSocialV2State(key);
     if (st.proactiveTimer) return;
     const p = cfg.socialV2?.proactive ?? {};
@@ -17968,6 +18443,7 @@ ${promptText}`;
     const max = boundedTimerDelay(p.checkIntervalMaxMs, 90 * 60 * 1000, min);
     const delay = boundedTimerDelay(Math.floor(min + Math.random() * (max - min)), min, min);
     wakeTimers.schedule(st, 'proactiveTimer', delay, () => {
+      if (!isSessionAllowedInCurrentMode(key) || !canArmLegacyTimerV2(key)) return;
       ensureWakeableV2(st, { key });
       // === 主动机会时间窗（本地补丁，升级后需重打）===
       // config.json 的 socialV2.proactive.activeHours = { start: 7, end: 23 }
@@ -18225,7 +18701,9 @@ ${promptText}`;
     // 二代仿真模式（reserved2）：唤醒调度
     if (currentMode === 'reserved2') {
       const sender = kind === 'group' ? (event.sender?.card || event.sender?.nickname || String(event.user_id)) : '私聊';
-      appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, extractForwardIds(event.message ?? []));
+      if (sessionMemoryRuntime?.owns(key) && !sessionMemoryRuntime.isBot(event.self_id)) return;
+      if (appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, extractForwardIds(event.message ?? []), Array.isArray(event.message) ? event.message : []) === false) return;
+      if (sessionMemoryRuntime?.owns(key, 'inbound')) return;
       const directState = getSocialV2State(key);
       const directTracker = currentTiebaDirect();
       if (directTracker && Array.isArray(event.message) && event.message.length === 1 && event.message[0]?.type === 'text') {
@@ -18543,9 +19021,11 @@ ${promptText}`;
     }
     const targetIsSelf = !!targetId && selfId != null && String(targetId) === String(selfId);
     const isOwner = String(senderId) === String(cfg.ownerQQ ?? '');
+    if (sessionMemoryRuntime?.owns(key) && !sessionMemoryRuntime.isBot(event.self_id)) return;
     const msg = appendSocialV2Poke(key, {
       sender,
       userId: senderId || null,
+      messageId: event.message_id ?? event.msg_id ?? null,
       targetId: targetId || null,
       targetIsSelf,
       isOwner,
@@ -18553,6 +19033,7 @@ ${promptText}`;
       action: event.action,
       suffix: event.suffix
     });
+    if (sessionMemoryRuntime?.owns(key, 'inbound')) return;
     appendActivity(`${key} 拍一拍事件：${msg.text.slice(0, 80)}`);
     if (currentMode !== 'reserved2') return;
     if (socialV2.paused) return;
@@ -18604,6 +19085,12 @@ ${promptText}`;
             // 花掉的钱都是真的，都必须入账（归属由 resolveKey 决定）。
             recordSessionUsage(frame.sessionId, frame.event);
             const key = reverse.get(frame.sessionId);
+            // The resident verifies its own model output. Never replay frames through legacy QQ handling.
+            const managedFrame = key && sessionMemoryRuntime?.owns(key, 'frame');
+            if (key && (frame.event.type === 'turn/start' || frame.event.type === 'turn/end')) {
+              sessionMemoryRuntime?.basic?.frame(key, frame.sessionId, frame.event, managedFrame === true);
+            }
+            if (managedFrame) continue;
             if (!key) {
               // 黑话学习会话：只收集 turn，不发送 QQ，并唤醒等待中的学习任务。
               if (learnerSessions.has(frame.sessionId)) {
@@ -18743,7 +19230,10 @@ ${promptText}`;
               const active = v2TurnNoV2.get(frame.sessionId);
               const stale = Number.isFinite(Number(incoming)) && incoming != null
                 && Number.isFinite(Number(active)) && active != null && Number(incoming) < Number(active);
-              if (!stale) currentTiebaDirect(false)?.invalidate(key);
+              if (!stale) {
+                currentTiebaDirect(false)?.invalidate(key);
+                if (sessionMemoryRuntime?.basic?.boundary(key)) markReadCalledKeys.add(key);
+              }
               onV2TurnEndCrossSendV2(frame.sessionId);
             }
             // ── issue #11 第二个缺陷：漏掉 turn/start 后 turn/end 也必须能收尾 ──────────────
@@ -18819,6 +19309,11 @@ ${promptText}`;
               v2TurnStartAt.delete(frame.sessionId);
               v2TurnNoV2.delete(frame.sessionId);
               collectors.delete(frame.sessionId);
+              // Once Basic has released its turn/lease the controller can run.
+              const handoff = sessionMemoryRuntime?.basic;
+              if (handoff) queueMicrotask(() => {
+                if (handoff === sessionMemoryRuntime?.basic) handoff.boundary(key);
+              });
               const sendToolSucceeded = sendToolSucceededSessions.has(frame.sessionId);
               sendToolSucceededSessions.delete(frame.sessionId);
               pendingSendToolCalls.delete(frame.sessionId);
@@ -19104,7 +19599,7 @@ ${promptText}`;
           } else if (frame.type === 'question/requested') {
             const key = reverse.get(frame.sessionId);
             if (!key) continue;
-            if (!isCurrentSession(key, frame.sessionId)) { await cancelPendingEntry({ ...frame, kind: 'question' }); continue; }
+            if (sessionMemoryRuntime?.owns(key, 'frame') || !isCurrentSession(key, frame.sessionId)) { await cancelPendingEntry({ ...frame, kind: 'question' }); continue; }
             const lines = frame.questions.map((q, i) => {
               const qText = String(q.question ?? '');
               const sensitive = shouldAuditKey(key) && SENSITIVE_RE.test(qText);
@@ -19127,7 +19622,7 @@ ${promptText}`;
           } else if (frame.type === 'approval/requested') {
             const key = reverse.get(frame.sessionId);
             if (!key) continue;
-            if (!isCurrentSession(key, frame.sessionId)) { await cancelPendingEntry({ ...frame, kind: 'approval' }); continue; }
+            if (sessionMemoryRuntime?.owns(key, 'frame') || !isCurrentSession(key, frame.sessionId)) { await cancelPendingEntry({ ...frame, kind: 'approval' }); continue; }
             const rawReason = frame.reason ?? '';
             const sensitiveReason = shouldAuditKey(key) && SENSITIVE_RE.test(rawReason);
             if (sensitiveReason) log(`⚠️ 审批理由含敏感信息，已隐藏 (${key})`);
@@ -19206,10 +19701,8 @@ ${promptText}`;
   // 不缓存配置快照；facade 由 createTiebaServiceFacade() 在这些都登记后组装。
   moduleServiceTable.tiebaAllowFakeIp = () => cfg.webFetch?.allowFakeIp === true;
   moduleServiceTable.tiebaCookieFile = () => cfg.socialV2?.tieba?.cookieFile;
-  // Quota policy stays strict when New_Patrol is attached, even if scheduling is paused.
-  // Retain the existing strict setting for legacy configurations; do not grant new exemptions.
-  moduleServiceTable.tiebaBackgroundPatrolEnabled = () => cfg.backgroundPatrol?.enabled === true
-    || moduleRegistry?.isReady('new-patrol') === true;
+  // The scheduler's availability grants no permission to publish a patrol report.
+  moduleServiceTable.tiebaBackgroundPatrolEnabled = () => cfg.backgroundPatrol?.enabled === true;
   moduleServiceTable.tiebaPatrolRaw = () => cfg.socialV2?.patrol;
   moduleServiceTable.isPatrolActiveTime = (nowMs) => isPatrolActiveTime(nowMs);
   moduleServiceTable.hasSharedOwnerPatrolSession = () => hasSharedOwnerPatrolSession();
@@ -19273,13 +19766,18 @@ ${promptText}`;
 
   bot.onPrivateMessage(async (event) => {
     if (event.user_id === event.self_id) return;
+    if (retiredInboundV2('private', event.user_id, event)) return;
     try { await handleIncoming('private', event.user_id, event, cfg); } catch (error) { log('处理私聊消息出错:', error?.message ?? error); }
   });
   bot.onGroupMessage(async (event) => {
     if (event.sender?.user_id === event.self_id || event.user_id === event.self_id) return;
+    if (retiredInboundV2('group', event.group_id, event)) return;
     try { await handleIncoming('group', event.group_id, event, cfg); } catch (error) { log('处理群消息出错:', error?.message ?? error); }
   });
   bot.onNotice('notify', async (event) => {
+    const group = event?.group_id ?? event?.groupId;
+    if (event?.sub_type === 'poke' && retiredInboundV2(group == null ? 'private' : 'group',
+      group ?? event.user_id ?? event.sender_id, event)) return;
     try { await handlePokeNotice(event); } catch (error) { log('处理拍一拍事件出错:', error?.message ?? error); }
   });
 
@@ -19460,24 +19958,290 @@ ${promptText}`;
   });
   bot.on('error', (error) => log('SnowLuma 错误:', error));
 
-  // SnowLuma 尚未就绪时不阻塞桥接启动：SDK 自带后台重连，DSH 侧照常连接。
-  bot.connect().catch((error) => {
-    // 说明为什么"第一次连不上"在这里几乎是**必然**的，避免用户把它当成故障：
-    // SnowLuma 的 **HTTP token（默认 3000）与 WS token（默认 3001）是两个不同的值**
-    // （实测：同一个账号，两者不同；config.json 只能存一个，存的是 HTTP 那个）。
-    // 所以 WS 首次连接通常会被拒 → close(1006) → 触发 token 自愈（重新发现 WS token）
-    // → 重连成功后才是「SnowLuma 已连接」。若 homeDir 没配/被移动/读不到 SnowLuma 的
-    // config/onebot_<QQ>.json，自愈就无从下手，这时才会一直连不上 —— 那种情况请查
-    // 日志里的「token 自愈失败」与 config.json 的 snowluma.homeDir。
-    log(`SnowLuma 首次连接未成功（将在后台自动重连并尝试自愈 WS token）: ${error?.message ?? error}`);
-  });
-  log('桥接已启动。按 Ctrl+C 退出。');
-  // 预热表情库：启动时同步一次 QQ 收藏表情，失败不阻塞（AI 首次调用工具时还会再试）。
-  if (cfg.socialV2?.sticker?.enabled !== false) {
-    syncStickerLibrary(true).catch((error) => log('启动预热表情库失败:', error?.message ?? error));
+  async function startSessionMemoryRuntime(plan) {
+    if (!plan) return null;
+    const activeMode = () => currentMode === 'reserved2' && cfg.socialV2?.enabled !== false && !shuttingDown;
+    const toolFlags = {
+      qq_wait_for_messages: 'waitMessages', qq_check_takeover: 'checkTakeover', qq_takeover: 'takeover',
+      qq_supermemory_special: 'supermemorySpecial', qq_supermemory_cross_read: 'supermemoryCrossRead',
+      qq_send_message: 'sendMessage', qq_reply: 'reply', qq_delegate: 'delegate'
+    };
+    const toolEnabled = name => Object.hasOwn(toolFlags, name) && v2ToolEnabled(toolFlags[name])
+      && (!['qq_delegate', 'qq_reply'].includes(name) || v2ToolEnabled('sendMessage'));
+    const onFault = detail => {
+      log('[session-memory] ' + detail.code);
+      plan.onFault?.(detail);
+    };
+    const send = (plan.implementation?.projectSender ?? projectSender)({
+      enqueue(fn) {
+        const attempt = sendChain.then(fn);
+        sendChain = attempt.catch(() => {});
+        return attempt;
+      },
+      limits: () => cfg.socialV2?.send ?? {},
+      check: draft => !shouldBlockSilentReply(draft.key)
+        && (!draft.delegate || permitMemoryDelegate(draft)),
+      review: plan.implementation ? reviewSuperMemoryText : value => !SENSITIVE_RE.test(value),
+      budget: key => (getSocialV2State(key).sendTimes ??= []),
+      transport: onebotSend, name: () => selfNickname || '助手', fault: onFault,
+      record(key, value, at) {
+        const st = getSocialV2State(key);
+        recordSentMessagesV2(key, [value]);
+        st.lastActionAt = st.lastAiReplyAt = at;
+        saveSocialV2State();
+      }
+    });
+    // Basic is the sole native consumer. Only a supervised transfer or a
+    // recovery can acquire a particular seat. No bridge globals are exported.
+    const basic = {
+      // The optional module may activate after SnowLuma has already opened.
+      // The installed reserved2 bridge can route a whole Basic turn through
+      // the controller's existing Desktop seat. Headless adapters without a
+      // wake renderer keep their separate, supervised transport.
+      native: typeof buildWakePromptV2 === 'function' && typeof deliverPrompt === 'function' ? {
+        token: (home, token) => moduleServiceTable.agentTokenOk?.(home, token) === true,
+        valid: (home, key) => activeMode() && dshReady && !socialV2.paused
+          && [home, key].every(k => isSessionAllowedInCurrentMode(k) && isCurrentSession(k, state.sessions[k])),
+        waiting: home => activeWaits.has(home),
+        forgetSeen: key => getSocialV2State(key).modelSeenSeqs?.clear(),
+        batchDelay: (key, reason) => groupWakeBatchMs(key, reason, getSocialV2State(key).wakeConfig?.batchWindowMs),
+        previous: key => (getSocialV2State(key).recentMessages ?? []).filter(m => m.isSelf)
+          .slice(-32).map(m => String(m.plain ?? m.text ?? '')),
+        settle(key) {
+          const st = getSocialV2State(key);
+          const through = readThroughSeqV2(st);
+          if (!st.unread.some(m => m.seq <= through && st.modelSeenSeqs?.has(m.seq))) return;
+          acknowledgeMessagesV2(st, through, key);
+          saveSocialV2State();
+        },
+        cancel(key) {
+          cancelPendingWakeTimerV2(key, getSocialV2State(key));
+          cancelReplyCheckV2(key);
+        },
+        async wake(route, wake) {
+          const { home, key } = route;
+          if (!route.current() || isConversationBusyV2(home, null) || activeWaits.has(home)) return false;
+          const st = getSocialV2State(key);
+          const now = Date.now();
+          const limits = cfg.socialV2?.wake ?? {};
+          if ([[60000, limits.maxWakePerMinute], [3600000, limits.maxWakePerHour]].some(([ms, n]) =>
+            Number(n) > 0 && st.wakeTimes.filter(t => now - t < ms).length >= n)) return null;
+          cancelReplyCheckV2(key);
+          pendingWakeKeys.add(home);
+          armPendingWakeLease(home);
+          let accepted = false;
+          try {
+            const result = await deliverPrompt(home, '', { wakeReason: wake.reason, wakeSeq: wake.seq,
+              basicRoute: route, silent: true });
+            if (result?.ok !== true || result.skipped || result.queued || result.retried || !route.current()) return false;
+            accepted = true;
+            st.wakeTimes.push(now);
+            if (st.sleepTimer) wakeTimers.cancel(st, 'sleepTimer');
+            st.wakeConfig.sleepUntil = null;
+            if (st.wakeTimes.length > 200) st.wakeTimes.splice(0, st.wakeTimes.length - 200);
+            st.lastWakeReason = wake.reason;
+            st.wakeConfig.lastWakeAt = now;
+            st.wakeConfig.wakeCount = (st.wakeConfig.wakeCount || 0) + 1;
+            st.preSleepWaitSatisfiedAt = st.preSleepWaitObservedAt = st.preSleepWaitAccumMs = 0;
+            saveSocialV2State();
+            return true;
+          } finally {
+            if (!accepted) {
+              pendingWakeKeys.delete(home);
+              disarmPendingWakeLease(home);
+            }
+          }
+        }
+      } : null,
+      transportOpen: () => typeof snowlumaHealth !== 'undefined' && snowlumaHealth.connected === true,
+      // Public controls retain the ordinary bridge's switches and identity
+      // checks. The in-process scheduler never authorizes an HTTP request.
+      canUse(key, token, name) {
+        if (!toolEnabled(name) || !moduleServiceTable.agentTokenOk?.(key, token)) return false;
+        for (const [other, state] of socialV2.conversations ?? []) {
+          if (other !== key && state?.agentToken === token) return false;
+        }
+        return true;
+      },
+      busy(key) {
+        if (typeof isConversationBusyV2 !== 'function') return false;
+        if (typeof activeWaits !== 'undefined' && activeWaits.get(key)?.messages) return false;
+        // A scheduled wake has not started a model turn.
+        return isConversationBusyV2(key, null);
+      },
+      working: key => typeof isConversationBusyV2 === 'function' && isConversationBusyV2(key, null),
+      unread: key => getSocialV2State(key).unread ?? [],
+      seen: (key, seq) => getSocialV2State(key).modelSeenSeqs?.has(seq) === true,
+      review: reviewSuperMemoryText,
+      backlogEntry: (key, seq) => getSocialV2State(key).memoryBacklog?.entries?.[seq],
+      backlogWake(key) {
+        const st = getSocialV2State(key);
+        const pending = st.unread.find(m => st.memoryBacklog?.entries?.[m.seq]);
+        return pending ? { reason: '恢复后待处理来信', seq: pending.seq } : null;
+      },
+      restoreBacklog(key, batch) {
+        const st = getSocialV2State(key);
+        const [kind, peer] = key.split(':');
+        const pending = stageBasicBacklog(st, key, batch, {
+          recentLimit: Number(cfg.socialV2?.context?.recentLimit) || 100,
+          ignored: (messageId, message) => retiredInboundV2(kind, peer, {
+            time: message.at, message_id: messageId, user_id: message.uid
+          }),
+          project(message, messageId, seq, directed) {
+            const isOwner = message.uid === String(cfg.ownerQQ ?? '');
+            return { seq, messageId, sender: message.name, userId: message.uid,
+              text: truncateText(message.text, 200), plain: truncateText(message.text, 200),
+              tail: truncateTextTail(message.text, 200), quoteTargetIsSelf: false,
+              ...(directed ? { addressedToBot: true } : {}),
+              isOwner, ownerLabel: isOwner ? `管理员（ownerQQ ${cfg.ownerQQ ?? ''}）` : '',
+              isSelf: false, media: [], hasMedia: false, forwardIds: [], hasForward: false, time: message.at };
+          }
+        });
+        const before = Object.fromEntries(Object.keys(pending.state).map(name => [name, st[name]]));
+        Object.assign(st, pending.state);
+        try {
+          saveSocialV2State({ strict: true });
+        } catch (error) {
+          Object.assign(st, before);
+          throw error;
+        }
+        return pending.tracked;
+      },
+      retireUnread(key, moved) {
+        const st = getSocialV2State(key);
+        // Transfer only a durable prefix. A later read must neither reopen
+        // this range nor acknowledge any remaining Basic messages.
+        for (const m of st.unread) {
+          if (!moved.has(m)) break;
+          if (Number.isSafeInteger(m.seq)) st.lastReadThroughSeq = Math.max(st.lastReadThroughSeq || 0, m.seq);
+        }
+        st.unread = st.unread.filter(m => !moved.has(m));
+        noteModelMessagesV2(st, []);
+        saveSocialV2State();
+      },
+      restore(key, wake) {
+        if (shuttingDown || currentMode !== 'reserved2' || !dshReady || socialV2.paused
+          || !isSessionAllowedInCurrentMode(key) || !socialV2.conversations?.has(key)) return;
+        setupSleepTimerV2(key);
+        scheduleProactiveCheckV2(key);
+        const st = getSocialV2State(key);
+        if (wake && st.unread?.some(m => m.seq === wake.seq)) {
+          scheduleWakeV2(key, wake.reason, { seq: wake.seq, ownerLetter: wake.ownerLetter });
+        }
+      }
+    };
+    const memoryBridge = {
+      basic,
+      ownerQQ: String(cfg.ownerQQ ?? ''), source: bot, send, onFault,
+      // A native tool switch is scoped to that public tool. Resident polls
+      // only coordinate its own queue and cannot claim the Basic inbox.
+      toolEnabled: name => (plan.basicCompanion === true
+        && (name === 'qq_wait_for_messages' || name === 'qq_check_takeover')) || toolEnabled(name),
+      isAdminPrivate: key => key === 'private:' + String(cfg.ownerQQ ?? '') && isSessionAllowedInCurrentMode(key),
+      // Use the authenticated connection, since SDK history omits self_id.
+      historyIdentity: () => confirmedQzoneIdentity?.epoch === qzoneConnectionEpoch.current()
+        ? { account: confirmedQzoneIdentity.account, generation: confirmedQzoneIdentity.epoch }
+        : null,
+      async historyText(event, { key, signal, live }) {
+        const [kind, peer] = key.split(':');
+        const active = () => !signal.aborted && live();
+        if (!active()) throw Error('STALE_HISTORY');
+        const resolveAtName = qq => kind === 'group' && active() ? resolveGroupMemberName(peer, qq) : null;
+        const text = await segmentsToText(event.message, { resolveAtName, includeReply: false });
+        if (!active()) throw Error('STALE_HISTORY');
+        const quoteTargetIsSelf = await isQuoteTargetSelf(event.message, kind, peer, event.self_id);
+        if (!active()) throw Error('STALE_HISTORY');
+        return { text, quoteTargetIsSelf };
+      },
+      projectRole: () => ({
+        role: String(readRoleState()?.role ?? '').trim(), fullText: currentRoleHintV2(),
+        cardSignature: roleCardSignatureNow(), config: cfg.role
+      }),
+      prepare: async () => { if (!plan.implementation || !dshReady) await checkDsh(); return dshReady && activeMode(); },
+      allowed: key => activeMode() && isSessionAllowedInCurrentMode(key),
+      ensure: key => ensureSession(key),
+      stageSession: (key, previous, signal) => stageMemorySession(key, previous, signal, activeMode),
+      confirmBound: key => activeMode() && isCurrentSession(key, state.sessions[key]) ? state.sessions[key] : null,
+      // Keep the existing model manager as the single source of truth.
+      // A successful selection applies to this actor's next inference only.
+      async selectModel(key, sessionId, signal) {
+        const epoch = modelSelectionEpoch;
+        const valid = () => !signal?.aborted && activeMode() && isCurrentSession(key, sessionId)
+          && modelSelectionEpoch === epoch;
+        if (!valid() || await ensureChatModel(sessionId, key) !== 'applied' || !valid()) {
+          throw Error('MODEL_SELECTION_UNCONFIRMED');
+        }
+        const { provider, model, effort } = modelSelectionFor(key);
+        return { provider, model, reasoningEffort: effort };
+      },
+      session: key => activeMode() && isCurrentSession(key, state.sessions[key]) ? state.sessions[key] : null,
+      active: () => activeMode() && dshReady && !socialV2.paused
+        && confirmedQzoneIdentity?.epoch === qzoneConnectionEpoch.current()
+        && String(confirmedQzoneIdentity?.account) === plan.botQQ,
+      authenticate: (key, token) => moduleServiceTable.agentTokenOk?.(key, token) === true
+    };
+    // A resident owns its drivers. RPC plans have no second consumer.
+    if (plan.openResident) return plan.openResident(memoryBridge, key => getSocialV2State(key).agentToken);
+    return (plan.implementation?.startProjectMemory ?? startProjectMemory)(plan, memoryBridge);
   }
-  startDshWatch();
-  startSnowlumaWatch();
+  sessionMemoryRuntime = await startSessionMemoryRuntime(projectMemoryPlan()?.superMemory?.enabled === true ? null : projectMemoryPlan());
+  function reviewSuperMemoryText(value, previous = [], managedReply = false) {
+    if (typeof value !== 'string' || SENSITIVE_RE.test(value, managedReply)) return false;
+    const joined = previous.length ? previous.join('') + value : value;
+    for (const token of KNOWN_AGENT_TOKENS) {
+      if (token && joined.includes(token)) return false;
+    }
+    return true;
+  }
+  moduleServiceTable.superMemoryHost = createSuperMemoryHost({
+    projectRoot: HOST_PATHS.projectRoot, get ownerQQ() { return String(cfg.ownerQQ ?? ''); },
+    whitelist: () => cfg,
+    allowed: key => currentMode === 'reserved2' && cfg.socialV2?.enabled !== false
+      && !shuttingDown && isSessionAllowedInCurrentMode(key),
+    plan: projectMemoryPlan,
+    prepare: async () => {
+      if (!dshReady) await checkDsh();
+      return dshReady && currentMode === 'reserved2' && !shuttingDown;
+    },
+    current: () => sessionMemoryRuntime,
+    active: plan => currentMode === 'reserved2' && !shuttingDown && dshReady && !socialV2.paused
+      && confirmedQzoneIdentity?.epoch === qzoneConnectionEpoch.current()
+      && String(confirmedQzoneIdentity?.account) === plan.botQQ,
+    publish(value, implementation) {
+      sessionMemoryRuntime = value;
+      sessionMemoryApi = implementation ?? null;
+    },
+    configure: (implementation, consoleHost, keys, source = cfg) => implementation.createConfiguredPlan({
+      onConsoleEvent: consoleHost?.record,
+      config: source.superMemory, keys, projectRoot: HOST_PATHS.projectRoot, ownerQQ: String(source.ownerQQ ?? ''),
+      client: api, cwd: cfg.sessionCwd ? String(cfg.sessionCwd) : path.join(STATE_DIR, 'agents'),
+      reviewText: reviewSuperMemoryText
+    }),
+    console: {
+      initial: () => cfg.superMemory,
+      isAdminRequest: req => isConsoleAdminRequestV2(req),
+      agentKey: (key, token) => currentMode === 'reserved2' && cfg.socialV2?.enabled !== false
+        && !socialV2.paused && !shuttingDown && isSessionAllowedInCurrentMode(key)
+        && moduleServiceTable.agentTokenOk?.(key, token) === true
+        && isCurrentSession(key, sessionMemoryRuntime?.sessionOwner?.(key)),
+      administrator: key => key === 'private:' + String(cfg.ownerQQ ?? '') && isSessionAllowedInCurrentMode(key),
+      persist(next) {
+        const file = readConfigObject(CONFIG_FILE);
+        if (file.superMemory?.enabled !== true || file.superMemory.botQQ !== cfg.superMemory?.botQQ) {
+          throw Error('SUPERMEMORY_CONFIG_CHANGED');
+        }
+        file.superMemory = { ...file.superMemory, ...next };
+        delete file.superMemory.keys;
+        delete file.superMemory.approvedShares;
+        atomicWriteJsonKeepStyle(CONFIG_FILE, file);
+        cfg.superMemory = file.superMemory;
+      },
+      onAuditError: () => log('[SuperMemory] 控制台审计日志暂时无法写入')
+    },
+    start: (plan, implementation) => startSessionMemoryRuntime({ ...plan, implementation })
+  });
+  // End SuperMemory host
+
   startConsoleServer();
 
 
@@ -19533,7 +20297,37 @@ ${promptText}`;
   // ── 可选模块装配（基础服务就绪后、pumpMux 之前）────────────────────────────
   // 具体实现在 main 外面（loadOptionalModules），因为 VM 夹具会在就绪后提前 return，
   // 装配若写死在 main 尾部就永远跑不到 —— 那会让「已接入」与「未接入」在测试里长得一样。
+  deferredWakeTimersV2 = new Set();
   await loadOptionalModules();
+  const pendingTimerKeysV2 = deferredWakeTimersV2;
+  deferredWakeTimersV2 = null;
+  if (dshReady && currentMode === 'reserved2' && !shuttingDown) {
+    for (const key of pendingTimerKeysV2) {
+      if (!socialV2.conversations.has(key)) continue;
+      setupSleepTimerV2(key);
+      scheduleProactiveCheckV2(key);
+    }
+  }
+
+  // Publish the sole inbox consumer before opening either connection watcher.
+  // SnowLuma 尚未就绪时不阻塞桥接启动：SDK 自带后台重连，DSH 侧照常连接。
+  bot.connect().catch((error) => {
+    // 说明为什么"第一次连不上"在这里几乎是**必然**的，避免用户把它当成故障：
+    // SnowLuma 的 **HTTP token（默认 3000）与 WS token（默认 3001）是两个不同的值**
+    // （实测：同一个账号，两者不同；config.json 只能存一个，存的是 HTTP 那个）。
+    // 所以 WS 首次连接通常会被拒 → close(1006) → 触发 token 自愈（重新发现 WS token）
+    // → 重连成功后才是「SnowLuma 已连接」。若 homeDir 没配/被移动/读不到 SnowLuma 的
+    // config/onebot_<QQ>.json，自愈就无从下手，这时才会一直连不上 —— 那种情况请查
+    // 日志里的「token 自愈失败」与 config.json 的 snowluma.homeDir。
+    log(`SnowLuma 首次连接未成功（将在后台自动重连并尝试自愈 WS token）: ${error?.message ?? error}`);
+  });
+  log('桥接已启动。按 Ctrl+C 退出。');
+  // 预热表情库：启动时同步一次 QQ 收藏表情，失败不阻塞（AI 首次调用工具时还会再试）。
+  if (cfg.socialV2?.sticker?.enabled !== false) {
+    syncStickerLibrary(true).catch((error) => log('启动预热表情库失败:', error?.message ?? error));
+  }
+  startDshWatch();
+  startSnowlumaWatch();
 
   // ── QZone 发布协调（方案 B，Codex 裁定）────────────────────────────────
   //
@@ -19650,6 +20444,11 @@ async function shutdownBridge(signal) {
   const signalName = typeof signal === 'string' && signal !== '' ? signal : 'unknown';
   if (signal === 'SIGINT') log('退出中…');
   log(`收到退出信号 ${signalName}：开始关停，清理完成后 process.exit(0)（退出码 0）`);
+  if (optionalModulesReady?.recovering) await optionalModulesReady.recovering;
+  if (sessionMemoryRuntime && !moduleRegistry?.isReady('super-memory')) {
+    sessionMemoryRuntime.close();
+    await sessionMemoryRuntime.drain();
+  }
   stopBackgroundPatrolReconcile();
   // 先让已发布模块释放其拥有的 listener/租约；下面的宿主清理仍作为兜底。
   if (typeof moduleRegistry?.stopAll === 'function') {

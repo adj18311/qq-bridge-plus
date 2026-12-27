@@ -8,7 +8,7 @@
 //   2. 在 DSH profile 的 cordis.patch.yml 中挂载三个 MCP server：
 //      mcp-snowluma / mcp-snowluma-host / mcp-web-search-safe
 //   3. 在 profile package.json 中注册两个 bundle：qq-mode-console、qq-agent-presets
-//   4. DSH 0.2.1/0.2.2 与 0.3.0-rc.2：按 ASAR 读到的版本部署 Team 适配片段（幂等、带时间戳备份；
+//   4. 根据 Desktop / Web 的宿主版本部署 Team 适配（含 0.3.0-rc.2、rc.3、rc.5；
 //      未知版本、缺包和非管理配置冲突时在写入前停止）
 //
 // 用法：
@@ -19,12 +19,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
-import { BUNDLE_DIR, PRESETS, buildPatches, patchFileFor } from './build-agent-preset-patches.mjs';
+import { PRESETS, buildPatches, patchFileFor } from './build-agent-preset-patches.mjs';
 import { TEAM_FRAGMENT_PATH, prepareTeamPatchDeployment, repairBareRootArray } from './dsh-021-team-patch.mjs';
 import { backupBeforeOverwrite, writeFileAtomic } from './file-io.mjs';
-import { defaultDshCliDeps, formatDshPluginInstallReport, resolveDshCli, runDshPluginInstall } from './dsh-cli.mjs';
+import { checkDshCliVersion, checkWebPackageManager, defaultDshCliDeps, formatDshPluginInstallReport, resolveDshCli, runDshPluginInstall } from './dsh-cli.mjs';
 // 宿主路径解析器：候选布局开关要用**同一份**实现，不另写环境优先级。
 import { resolveBridgeHostPaths } from '../src/app/paths.mjs';
 // 候选入口计划：**同一份**纯函数，setup 只渲染不另拼（Codex R4-3b）。
@@ -93,7 +94,7 @@ async function regeneratePresetPatches() {
     log(`preset patch ${changed ? '已生成' : '已是最新'}: ${path.relative(REPO_ROOT, file)}`);
   }
   for (const name of PRESETS) {
-    const file = patchFileFor(name);
+    const file = patchFileFor(name, { bundleRoot: presetBundle });
     if (!fs.existsSync(file)) fatal(`preset patch 未生成：${file}`);
   }
 }
@@ -205,10 +206,11 @@ function mcpEntries({ basicRoot = REPO_ROOT, env = null } = {}) {
     // 目标布局：MCP 进程也需要知道两个根，否则它自己解析出的根是 Basic/。
     // 旧布局 env 为 null ⇒ 不输出 env 段，行为逐字不变。
     if (env !== null && typeof env === 'object') {
-      const envKeys = Object.keys(env).sort();
+      const entryEnv = process.platform === 'linux' && id === 'mcp-web-search-safe' ? { ...env, DSH_PROFILE: PROFILE } : env;
+      const envKeys = Object.keys(entryEnv).sort();
       if (envKeys.length > 0) {
         out += `        env:\n`;
-        for (const k of envKeys) out += `          ${k}: ${yamlSingleQuote(String(env[k]))}\n`;
+        for (const k of envKeys) out += `          ${k}: ${yamlSingleQuote(String(entryEnv[k]))}\n`;
       }
     }
     // qq_wait_for_messages 最长可等 10 分钟；DSH 默认 60s 会提前掐断工具调用。
@@ -249,10 +251,12 @@ function renderPlanAsMcpEntries(plan) {
     out += `        command: ${yamlSingleQuote(entry.command)}\n`;
     out += '        args:\n';
     for (const a of entry.args) out += `          - ${yamlSingleQuote(a)}\n`;
-    const envKeys = Object.keys(entry.env).sort();
+    const entryEnv = process.platform === 'linux' && entry.id === 'mcp-web-search-safe'
+      ? { ...entry.env, DSH_HOME, DSH_PROFILE: PROFILE } : entry.env;
+    const envKeys = Object.keys(entryEnv).sort();
     if (envKeys.length > 0) {
       out += '        env:\n';
-      for (const k of envKeys) out += `          ${k}: ${yamlSingleQuote(String(entry.env[k]))}\n`;
+      for (const k of envKeys) out += `          ${k}: ${yamlSingleQuote(String(entryEnv[k]))}\n`;
     }
     if (entry.toolCallTimeoutMs) out += `        toolCallTimeoutMs: ${entry.toolCallTimeoutMs}\n`;
   }
@@ -325,23 +329,25 @@ function ensureDirLink(linkPath, targetDir, label) {
   }
 
   if (existing) {
-    if (!existing.isSymbolicLink()) {
-      fatal(`${label} 已存在且不是符号链接/junction: ${linkPath}。请先手工移走或删除，然后重跑。`);
-    }
-    let sameTarget = false;
+    // Some Node/Windows builds report Global junctions as plain directories.
+    // Compare the native final path with the resolved parent plus leaf name.
+    let junction = false;
     try {
-      const target = fs.realpathSync(linkPath);
-      const expected = fs.realpathSync(targetDir);
-      sameTarget = process.platform === 'win32'
-        ? String(target).toLowerCase() === String(expected).toLowerCase()
-        : String(target) === String(expected);
-    } catch {}
-    if (sameTarget) {
-      log(`${label} 已存在且指向本仓库: ${linkPath}`);
-      return linkPath;
+      if (sameDir(linkPath, targetDir)) {
+        log(`${label} 已存在且指向本仓库: ${linkPath}`);
+        return linkPath;
+      }
+      if (process.platform === 'win32' && existing.isDirectory()) {
+        const leaf = path.join(fs.realpathSync.native(path.dirname(linkPath)), path.basename(linkPath));
+        junction = path.relative(leaf, fs.realpathSync.native(linkPath)) !== '';
+      }
+    } catch { /* a dangling symbolic link can still be unlinked */ }
+    if (!existing.isSymbolicLink() && !junction) {
+      fatal(`${label} 已存在且不是符号链接/junction: ${linkPath}。请先核对原目录后再重跑。`);
     }
     log(`${label} 存在但指向别处/失效，重建: ${linkPath}`);
-    fs.rmSync(linkPath, { recursive: true, force: true });
+    if (junction) fs.rmdirSync(linkPath);
+    else fs.unlinkSync(linkPath);
   }
 
   try {
@@ -367,7 +373,7 @@ function ensureDirLink(linkPath, targetDir, label) {
  * （qq-agent-presets/qq-tool-restrict.mjs），缺了它 preset 会整条挂载失败。
  */
 function ensureBundle(name) {
-  const repoDir = name === 'qq-agent-presets' ? BUNDLE_DIR : path.join(REPO_ROOT, 'plugins', name);
+  const repoDir = name === 'qq-agent-presets' ? presetBundle : path.join(installBasic, 'plugins', name);
   const linkDir = ensureDirLink(path.join(DSH_HOME, 'plugins', name), repoDir, `bundle ${name} link`);
   ensureDirLink(path.join(DSH_HOME, 'profiles', PROFILE, 'node_modules', name), linkDir, `bundle ${name} node_modules link`);
   return linkDir;
@@ -377,7 +383,8 @@ function patchProfilePackage(links) {
   const profileDir = path.join(DSH_HOME, 'profiles', PROFILE);
   const pkgFile = path.join(profileDir, 'package.json');
   ensureDir(profileDir);
-  let pkg = { name: `dsh-profile-${PROFILE}`, private: true, dependencies: {}, dsh: { profile: { bundles: [] } } };
+  const initialBundles = PROFILE === 'web' ? ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] : [];
+  let pkg = { name: `dsh-profile-${PROFILE}`, private: true, dependencies: {}, dsh: { profile: { bundles: initialBundles } } };
   if (fs.existsSync(pkgFile)) {
     try {
       pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
@@ -392,7 +399,8 @@ function patchProfilePackage(links) {
   pkg.dsh.profile = pkg.dsh.profile || {};
   if (!Array.isArray(pkg.dsh.profile.bundles)) pkg.dsh.profile.bundles = [];
   for (const [name, linkDir] of Object.entries(links)) {
-    const linkVal = `link:${linkDir.replace(/\\/g, '/')}`;
+    // 两处都在 DSH_HOME 内。使用相对路径，避免 pnpm 把含空格的绝对路径当成版本去远端解析。
+    const linkVal = `link:${path.relative(profileDir, linkDir).split(path.sep).join('/')}`;
     if (pkg.dependencies[name] !== linkVal) {
       pkg.dependencies[name] = linkVal;
       log(`package.json dependency ${name} -> ${linkVal}`);
@@ -402,12 +410,16 @@ function patchProfilePackage(links) {
       log(`package.json bundle added: ${name}`);
     }
   }
-  fs.writeFileSync(pkgFile, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
+  const next = `${JSON.stringify(pkg, null, 2)}\n`;
+  if (!fs.existsSync(pkgFile) || fs.readFileSync(pkgFile, 'utf8') !== next) {
+    backupBeforeOverwrite(pkgFile, { log });
+    writeFileAtomic(pkgFile, next);
+  }
   log(`profile package.json ensured: ${pkgFile}`);
 }
 
 function ensureLocalModeFile() {
-  const stateDir = path.join(REPO_ROOT, 'state');
+  const stateDir = layout.stateDir ?? path.join(REPO_ROOT, 'state');
   const modeFile = path.join(stateDir, 'mode.json');
   if (fs.existsSync(modeFile)) {
     log(`state/mode.json already exists; leave as-is (current mode may be user-configured)`);
@@ -420,23 +432,52 @@ function ensureLocalModeFile() {
   log(`state/mode.json created with mode=reserved2 (fallback if DSH settings are not available)`);
 }
 
-// qq-mode-console / qq-agent-presets 以 link: 依赖注册进 profile package.json 后，DSH 首次启动
-// 需要先安装一次才能解析这些 bundle（否则 cold start 报 "cannot resolve profile bundle"）。
-// CLI 按「DSH_CLI → DSH 安装目录 → PATH」定位（见 scripts/dsh-cli.mjs），并用绝对路径执行，
-// 不要求 dsh.cmd 进 PATH。找不到时只打 info 级提示：两级链接兜底始终有效，无需用户操作。
-function autoInstallProfileBundles() {
-  if (process.env.QQ_BRIDGE_SKIP_DSH_INSTALL === '1') {
-    log('auto-install skipped: QQ_BRIDGE_SKIP_DSH_INSTALL=1');
-    return;
+function resolveInstallCli(plan) {
+  if (process.env.QQ_BRIDGE_SKIP_DSH_INSTALL === '1') return null;
+  if (plan.webHost) return { path: plan.webHost.cli, kind: 'web' };
+  const deps = defaultDshCliDeps();
+  const resolution = resolveDshCli({ ...deps, asarPath: plan.archive ?? deps.asarPath });
+  if (resolution.kind === 'none' || (process.env.DSH_CLI && resolution.kind !== 'env')) {
+    fatal('无法定位所选宿主的 DSH CLI，请核对 DSH_CLI。未写入配置。');
   }
-  const resolution = resolveDshCli(defaultDshCliDeps());
-  if (resolution.kind === 'none') {
-    log(`未找到 dsh CLI（${resolution.reason}）；已用两级链接兜底（插件目录 + profile node_modules），无需操作。`);
-    return;
-  }
+  return resolution;
+}
+
+function autoInstallProfileBundles(resolution) {
+  if (!resolution) return;
   log(`DSH CLI 来源=${resolution.kind}（${resolution.path}）`);
-  const outcome = runDshPluginInstall({ cliPath: resolution.path, profile: PROFILE });
+  const outcome = runDshPluginInstall({ cliPath: resolution.path, profile: PROFILE,
+    env: { ...process.env, DSH_HOME } });
   for (const line of formatDshPluginInstallReport(outcome, { kind: resolution.kind, profile: PROFILE })) log(line);
+  if (!outcome.ok) fatal('DSH 插件安装未完成。配置已写入，请检查 CLI 输出和 profile 后再重试。');
+}
+
+function verifyInstallation(patch, links) {
+  const actual = fs.readFileSync(patch.patchFile, 'utf8');
+  if (actual !== patch.text) throw new Error('cordis.patch.yml 与安装计划不一致');
+  const entries = yaml.load(actual).flatMap(op => op.insert ?? []);
+  for (const id of MANAGED_MCP_IDS) {
+    const matches = entries.filter(entry => entry.id === id);
+    if (matches.length !== 1 || !fs.statSync(matches[0].config.args[0]).isFile()) {
+      throw new Error('MCP 注册或脚本异常 ' + id);
+    }
+  }
+  const pkg = JSON.parse(fs.readFileSync(path.join(profileDir, 'package.json'), 'utf8'));
+  for (const [name, link] of Object.entries(links)) {
+    const installed = path.join(profileDir, 'node_modules', name);
+    const source = path.join(installBasic, 'plugins', name);
+    if (pkg.dsh?.profile?.bundles?.filter(x => x === name).length !== 1 ||
+        pkg.dependencies?.[name] !== 'link:' + path.relative(profileDir, link).split(path.sep).join('/') ||
+        [installed, link].some(p => !sameDir(source, p))) {
+      throw new Error('插件注册或目录指向错误 ' + name);
+    }
+    const meta = JSON.parse(fs.readFileSync(path.join(installed, 'package.json'), 'utf8'));
+    const resolve = createRequire(path.join(fs.realpathSync.native(installed), 'package.json')).resolve;
+    resolve(name === 'qq-mode-console' ? 'qq-mode-schema-rc2' : '@deepseek-ai/schemastery');
+    const patches = [meta.dsh?.bundle?.patch].flat();
+    if (meta.name !== name || !patches.length || patches.some(p => !Array.isArray(yaml.load(
+        fs.readFileSync(path.join(installed, p), 'utf8'))))) throw new Error('插件补丁无效 ' + name);
+  }
 }
 
 // ── 候选布局开关必须在**任何**文件系统读写之前处理（R4-3b）──────────
@@ -499,6 +540,15 @@ if (LAYOUT_ARGS.mode === 'candidate') {
 }
 
 // Validate the existing YAML before changing any presets or configuration.
+if (!path.isAbsolute(DSH_HOME)) fatal('DSH_HOME must be an absolute path');
+const layout = resolveBridgeHostPaths({ fallbackRoot: REPO_ROOT });
+const sameDir = (a, b) => path.relative(fs.realpathSync.native(a), fs.realpathSync.native(b)) === '';
+if (!sameDir(layout.projectRoot, REPO_ROOT) ||
+    ![REPO_ROOT, path.join(REPO_ROOT, 'Basic')].some(p => sameDir(p, layout.basicRoot))) {
+  fatal('请使用当前项目的根入口或 Basic 入口。');
+}
+const installBasic = layout.basicRoot;
+const presetBundle = path.join(installBasic, 'plugins', 'qq-agent-presets');
 const profileDir = path.join(DSH_HOME, 'profiles', PROFILE);
 const profilePatchFile = path.join(profileDir, 'cordis.patch.yml');
 const rawProfilePatch = fs.existsSync(profilePatchFile) ? fs.readFileSync(profilePatchFile, 'utf8') : '';
@@ -509,7 +559,7 @@ let teamPatch;
 try {
   teamPatch = prepareTeamPatchDeployment({
     patchFile: profilePatchFile,
-    fragmentFile: path.join(REPO_ROOT, TEAM_FRAGMENT_PATH),
+    fragmentFile: path.join(installBasic, TEAM_FRAGMENT_PATH),
     text: rawProfilePatch,
     log,
   });
@@ -517,7 +567,24 @@ try {
   fatal(`DSH Team 片段部署失败，profile 未改动：${error.message}`);
 }
 
-const cordisPatch = prepareCordisPatch(teamPatch.text, rawProfilePatch);
+const cli = resolveInstallCli(teamPatch.plan);
+if (cli && teamPatch.plan.adapter === 'rc2') {
+  try {
+    checkDshCliVersion(cli.path, teamPatch.plan.version);
+    if (teamPatch.plan.webHost) checkWebPackageManager();
+  } catch (err) { fatal(err.message + '。未写入插件配置。'); }
+}
+if (PROFILE === 'desktop' && !fs.existsSync(path.join(profileDir, 'package.json'))) {
+  fatal('请先打开一次 DSH Desktop 初始化 desktop 配置，完全退出后再安装。');
+}
+const installMcp = { basicRoot: installBasic, env: {
+  QQ_BRIDGE_PROJECT_ROOT: layout.projectRoot, QQ_BRIDGE_BASIC_ROOT: installBasic,
+  QQ_BRIDGE_CONFIG_FILE: layout.configFile ?? path.join(REPO_ROOT, 'config.json'),
+  QQ_BRIDGE_STATE_DIR: layout.stateDir ?? path.join(REPO_ROOT, 'state'),
+  QQ_BRIDGE_MODULES_CONFIG: layout.modulesFile, QQ_BRIDGE_SELECTABLE_ROOT: layout.selectableRoot,
+  DSH_HOME,
+} };
+const cordisPatch = prepareCordisPatch(teamPatch.text, rawProfilePatch, installMcp);
 // 顶层 await：漏了就会在安装链上拿到未决 Promise 而失败。
 await regeneratePresetPatches();
 const cordisWrite = patchCordis(cordisPatch);
@@ -534,5 +601,8 @@ for (const name of BUNDLE_NAMES) links[name] = ensureBundle(name);
 patchProfilePackage(links);
 reportLegacyPresetDir();
 ensureLocalModeFile();
-autoInstallProfileBundles();
-log('Done. Restart DSH (or reload the profile) so the new presets/MCP take effect.');
+autoInstallProfileBundles(cli);
+try { verifyInstallation(cordisPatch, links); }
+catch (err) { fatal('安装后复核失败，请检查已写入的配置和链接。' + err.message); }
+log(cli ? '安装及文件复核通过。请重启所选 DSH 配置并核对预设和工具列表。'
+  : '仅完成配置及链接复核。已显式跳过 CLI，未验证插件安装。');

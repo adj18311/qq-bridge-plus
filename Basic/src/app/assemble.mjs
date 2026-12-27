@@ -38,6 +38,7 @@ export const MODULES_CONFIG_RELATIVE = path.join('config', 'modules.jsonc');
  * （manifest.requiresBase）∩ 宿主确实提供了实现的那些。
  */
 export const BASE_SERVICE_NAMES = Object.freeze([
+  'superMemoryHost',
   'logger', 'sendJson', 'readBody', 'agentTokenOk', 'v2SessionAllowed',
   'v2ToolEnabled', 'isConsoleAdminRequestV2', 'diaryRoot', 'stateDir', 'tieba', 'qzoneRuntime', 'newPatrol',
   'columnSession', 'baseStateDir', 'xiaoheiheHost'
@@ -71,6 +72,10 @@ function isAbsPath(value) {
 }
 
 const SERVICE_AVAILABILITY = Object.freeze({
+  // The bridge owns the session roster, Desktop, reviewed transport, policy
+  // and data path. Only its revocable lifecycle facade crosses this boundary.
+  'super-memory-host': s => typeof s.superMemoryHost?.bindSuperMemory === 'function'
+    && typeof s.superMemoryHost.unbindSuperMemory === 'function',
   // http：宿主**确实提供**模块路由分派协议才算可用，不能写成 ()=>true --
   // 那只是"能力名存在"，不是"宿主实现了它"。判定依据是宿主注入的 routing 钩子。
   // sendJson / readBody 是**逐请求**注入的句柄（见 bridge 的模块路由分派），
@@ -137,6 +142,10 @@ export function pickServices(services, manifest = null) {
   const allowedNames = new Set();
 
   for (const capability of declared) {
+    if (capability === 'super-memory-host' && manifest.id !== 'super-memory') {
+      missing.push(capability);
+      continue;
+    }
     const probe = SERVICE_AVAILABILITY[capability];
     if (typeof probe !== 'function') {
       // 声明了未知能力：按缺失处理，而不是默默忽略（否则模块以为自己拿到了）。
@@ -164,6 +173,7 @@ function serviceNamesOf(capability) {
   switch (capability) {
     // http 能力不放行这些字段：它们是逐请求注入的，模块应通过 handle(req,res,url,handles) 取。
     case 'http': return [];
+    case 'super-memory-host': return ['superMemoryHost'];
     case 'session-auth': return ['agentTokenOk', 'v2SessionAllowed', 'v2ToolEnabled'];
     case 'console-auth': return ['isConsoleAdminRequestV2'];
     case 'logger': return ['logger'];
@@ -252,7 +262,7 @@ export function loadModulesConfig(options = {}) {
     return {
       id,
       index,
-      enabled: item.enabled !== false,
+      enabled: id === 'super-memory' ? item.enabled === true : item.enabled !== false,
       entry: typeof item.entry === 'string' ? item.entry : null,
       config: typeof item.config === 'string' ? item.config : null
     };
@@ -627,6 +637,7 @@ export async function assembleModules(options = {}) {
   }
 
   // ④ 按拓扑序激活（plan.order 已保证依赖在前）。
+  let retrySuperMemory = null;
   for (const id of plan.order) {
     if (plan.blocked.has(id)) continue;
     const { item, mod, manifest, entryPath } = loaded.get(id);
@@ -660,7 +671,7 @@ export async function assembleModules(options = {}) {
 
     registry.register(manifest);
     registry.claimPaths(id, loaded.get(id).claimedPaths);
-    const outcome = await registry.activate(id, {
+    const activate = () => registry.activate(id, {
       create,
       context: {
         services: injected,
@@ -674,6 +685,11 @@ export async function assembleModules(options = {}) {
         entryPath
       }
     });
+    const outcome = await activate();
+    // 仅保留已通过清单、依赖和能力检查的启动计划。重试仍经注册表创建新实例和暂存区。
+    if (id === 'super-memory' && !outcome.ok && outcome.reason === 'SUPERMEMORY_DESKTOP_UNAVAILABLE') {
+      retrySuperMemory = activate;
+    }
     results.push({ id, ...outcome });
   }
 
@@ -684,7 +700,7 @@ export async function assembleModules(options = {}) {
     if (!selectedIds.has(id)) registry.markNotIntegrated(id);
   }
 
-  return { registry, results, plan };
+  return { registry, results, plan, retrySuperMemory };
 }
 
 /**
@@ -768,8 +784,22 @@ export async function loadToolRegistrars(options = {}) {
 
   // 只发布静态 ready 的模块（依赖计划已经算过：被阻断的不在 readyEntries 里）。
   for (const [id, entry] of described.readyEntries) {
-    if ((entry.manifest.mcpServer ?? 'snowluma') !== serverName) continue;
     const mod = entry.mod;
+    // A cooperative host only contributes non-overlapping controls. The
+    // dedicated client and its inbox protocol remain isolated from Basic.
+    if (id === 'super-memory' && serverName === 'snowluma' && options.basicSuperMemory === true
+        && (!options.registry || options.registry.isReady(id)) && typeof mod?.registerBasicTools === 'function') {
+      tools.push({ moduleId: id, register: mod.registerBasicTools });
+      continue;
+    }
+    if ((entry.manifest.mcpServer ?? 'snowluma') !== serverName) continue;
+    // A static import cannot prove that a live, authenticated RPC consumer
+    // exists. A resident has its own supervised driver and cannot use this wire.
+    if (id === 'super-memory') {
+      if (serverName !== id) continue;
+      const bound = options.registry?.isReady(id) && options.registry.get(id)?.supportsRpc?.() === true;
+      if (!bound && (options.registry || await options.superMemoryReady?.() !== true)) continue;
+    }
     const register = mod?.registerTools ?? mod?.default?.registerTools;
     if (typeof register !== 'function') continue;   // 该模块不提供工具，属正常
     tools.push({ moduleId: id, register });
@@ -786,7 +816,7 @@ export async function loadToolRegistrars(options = {}) {
  * 未知/任意的用固定占位（modules[N]）代替。
  */
 export const KNOWN_MODULE_IDS = Object.freeze([
-  'diary', 'gif', 'new-patrol', 'old-patrol', 'qzone', 'tieba', 'xiaoheihe', 'web-search'
+  'diary', 'gif', 'new-patrol', 'old-patrol', 'qzone', 'tieba', 'xiaoheihe', 'web-search', 'super-memory'
 ]);
 
 /** 诊断用的安全模块标识：已知 id 原样，未知的降级为固定占位。 */

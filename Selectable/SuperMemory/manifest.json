@@ -1,0 +1,18 @@
+{
+  "id": "super-memory",
+  "displayName": "SuperMemory",
+  "version": "1.0.0",
+  "optional": true,
+  "entry": "index.mjs",
+  "autoStart": false,
+  "activation": "explicit-host-binding",
+  "dataRoot": "SuperMemory",
+  "requiresBase": [
+    "session-auth",
+    "super-memory-host"
+  ],
+  "source": ".",
+  "sourceSubtree": "src/core/session-memory",
+  "mcpServer": "super-memory",
+  "requires": []
+}

@@ -1,6 +1,6 @@
 # QQ Bridge Plus
 
-[![version](https://img.shields.io/badge/version-1.2.1-blue)](https://github.com/adj18311/qq-bridge-plus/releases/tag/v1.2.1)
+[![version](https://img.shields.io/badge/version-1.2.2-blue)](https://github.com/adj18311/qq-bridge-plus/releases/tag/v1.2.2)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/platform-Windows%2011%20x64%20%7C%20Linux-lightgrey)
 [![upstream](https://img.shields.io/badge/upstream-Derpyu520%2Fqq--bridge-informational)](https://github.com/Derpyu520/qq-bridge)
@@ -8,26 +8,31 @@
 把一个已登录的 QQ 号接到 DeepSeek Harness（下称 DSH）上，让智能体用这个号在群聊和私聊里说话。
 
 这是 [Derpyu520/qq-bridge](https://github.com/Derpyu520/qq-bridge) 的衍生项目。只想让它陪你聊天，配好 QQ、DSH 和白名单就能用。想让它看动图、逛贴吧、写日记，再打开对应的模块。
+
 ## QQ交流群:1134618762
 ## 小黑盒账号:菜王0
 
-## 下载 v1.2.1
+## 下载 v1.2.2
 
 | 运行环境 | 下载发布包 | 解压后先看 |
 |---|---|---|
-| Windows 11 x64 · DSH Desktop + SnowLuma | [qq-bridge-plus1.2.1-Win11-DSH.zip](https://github.com/adj18311/qq-bridge-plus/releases/download/v1.2.1/qq-bridge-plus1.2.1-Win11-DSH.zip) | `Readme.md` |
-| Linux · DSH Web + NapCat | [qq-bridge-plus1.2.1-Linux-dshweb.zip](https://github.com/adj18311/qq-bridge-plus/releases/download/v1.2.1/qq-bridge-plus1.2.1-Linux-dshweb.zip) | `LINUX-快速开始.md` |
+| Windows 11 x64 · DSH Desktop + SnowLuma | [qq-bridge-plus1.2.2-Win11-DSH.zip](https://github.com/adj18311/qq-bridge-plus/releases/download/v1.2.2/qq-bridge-plus1.2.2-Win11-DSH.zip) | `Readme.md` |
+| Linux · DSH Web + NapCat | [qq-bridge-plus1.2.2-Linux-dshweb.zip](https://github.com/adj18311/qq-bridge-plus/releases/download/v1.2.2/qq-bridge-plus1.2.2-Linux-dshweb.zip) | `LINUX-快速开始.md` |
 
-本页安装步骤按 [v1.2.1 的两个发布包](https://github.com/adj18311/qq-bridge-plus/releases/tag/v1.2.1) 编写。请在 **Assets** 中选上表的 ZIP。GitHub 自动生成的 `Source code` 对应打标签时的仓库快照。
+本页安装步骤按 [v1.2.2 的两个发布包](https://github.com/adj18311/qq-bridge-plus/releases/tag/v1.2.2) 编写。请在 **Assets** 中选上表的 ZIP。GitHub 自动生成的 `Source code` 对应打标签时的仓库快照。
 
-**直接克隆 `main` 的用户**可以按 [Windows 安装指南](WINDOWS-安装指南.md) 部署。仓库已同步 1.2.1 的桥接、八个模块及离线依赖，SnowLuma 网关运行时需另行准备。仓库和发布包各用自己的 `SHA256SUMS.txt`，请在当前目录校验。
+**直接克隆 `main`** 可以按 [Windows 安装指南](WINDOWS-安装指南.md) 部署。仓库包含桥接、九个可选模块和离线依赖，需另行准备 QQ 网关。Linux 部署脚本和 NapCat 模板在上方的 Linux ZIP 中。请使用当前目录自带的 `SHA256SUMS.txt` 校验文件。
+
+[`main` 分支的后续修复](#main-分支的后续修复) 涉及新建会话、故障恢复和控制台提示。上方的 v1.2.2 发布包仍为发布时的版本。
 
 > [!IMPORTANT]
-> **从 1.2.0 升级时，八个可选模块默认全部关闭。** 旧的 `config.json` 管连接、账号和权限，另需在当前入口的 `modules.jsonc` 中启用要用的模块。先停掉旧桥接，备份配置、完整状态目录（含 SQLite 附属文件）、日记、插件账本和自定义人格卡。新包解压到新目录，保留旧目录方便回退。
+> **九个可选模块默认全部关闭，包括 SuperMemory。** 只用基础聊天，配置好网关、DSH 和白名单即可。需要扩展功能时，在当前入口的 `modules.jsonc` 中逐项启用。平台写权限另行设置。
 
-[本版更新](#121-更新了什么) · [八个可选模块](#八个可选模块) · [Windows 安装](#windows安装步骤) · [Linux 安装](#linux装法) · [贴吧设置](#贴吧专栏与只读访问)
+**从旧版升级** 请先停止桥接，备份 `config.json`、`modules.jsonc`、完整的 `state/`（含 SQLite 附属文件）、日记、插件账本和自定义人格卡。用过 SuperMemory 的用户还要保留项目根目录的 `SuperMemory/`。把新包解压到独立目录，按样例补齐缺少的配置，保留旧目录以便回退。
 
-视频教程有 [上游的基础接入演示](https://www.bilibili.com/video/BV1ss8R6zERG/) 和 [Plus 1.2.0 更新讲解](https://www.bilibili.com/video/BV1PKkszeEDX)。1.2.1 的目录和开关以本页及包内文档为准。
+[本版更新](#122-更新了什么) · [SuperMemory](#supermemory) · [九个可选模块](#九个可选模块) · [Windows 安装](#windows安装步骤) · [Linux 安装](#linux装法) · [贴吧设置](#贴吧专栏与只读访问)
+
+视频教程有 [上游的基础接入演示](https://www.bilibili.com/video/BV1ss8R6zERG/) 和 [Plus 1.2.0 更新讲解](https://www.bilibili.com/video/BV1PKkszeEDX)。1.2.2 的目录和开关以本页及包内文档为准。
 
 用得着的话，点个 Star。也欢迎加入 QQ 交流群 1134618762。
 
@@ -43,7 +48,46 @@ SnowLuma 或 NapCat 做网关，用 OneBot v11 把 QQ 消息推给桥接。桥�
 
 适合手边有台常开的 Windows 机器或 Linux 服务器，已经在用 DSH，想让自己的智能体在 QQ 群里有个身份的人。
 
-## 1.2.1 更新了什么
+## 1.2.2 更新了什么
+
+本版新增可选的 **SuperMemory 记忆框架**。每个群聊和私聊分别保存记忆。换一个 DSH 会话时，智能体可以接着上次的话题聊。需要它跨群参与讨论时，可以让它临时接管其他会话，也可以只让它定期读取其他会话的记忆。
+
+### SuperMemory
+
+**怎样启用**
+
+1. 先用二代仿真（`reserved2`）跑通基础聊天。确认 `ownerQQ` 填的是管理员，把管理员加入 `allow.private`，按需配置参与的群聊和私聊白名单。
+2. 按启动入口选择 [Basic 清单样例](Basic/config/modules.sample.jsonc) 或[根目录清单样例](config/modules.sample.jsonc)，在实际使用的 `modules.jsonc` 中启用 `super-memory`。从 1.2.1 升级时，旧清单可能没有这一项，复制样例中的完整条目，保留 `SuperMemory/index.mjs` 入口。
+3. 在实际使用的 `config.json` 中设置 `superMemory.enabled` 为 `true`，`superMemory.botQQ` 填**机器人自己登录的 QQ 号**，用字符串表示。对照[配置样例](Selectable/SuperMemory/config/supermemory.sample.json)核对共享范围，再按[模块指南](Selectable/SuperMemory/README.md)检查 DSH 预设和工具，重启桥接。
+
+> [!WARNING]
+> 模块启用后，样例默认允许接管和交叉读取。其他受管会话的模型可能读到私聊里的普通记忆和特殊事件原文。只想让各个聊天分别保存记忆，请在首次启用前把 `superMemory.crossReadEnabled` 和 `superMemory.takeoverEnabled` 都设为 `false`。以后关闭开关也无法清除已经进入 DSH 历史的内容。
+
+**会话、记忆和消息怎样流转**
+
+- **会话接管。** 例如在管理员私聊里让智能体去群里参与一场讨论。它可调用 `qq_takeover`，先读目标最近的对话和记忆，再用 `qq_wait_for_messages` 同时等私聊和所接管群的来信。原群会话暂停接话，归还后再接续。除非管理员明确要求持续接管，智能体可以在话题结束时主动归还。默认同时接管 1 个目标，最多 3 个。
+- **交叉读取。** 每个会话独立计数，默认每完成 6 轮读取其他会话有变化的普通记忆和特殊事件。比如群里刚改了活动时间，私聊可等下一次同步，也可以调用 `qq_supermemory_cross_read` 立即读取。主动读取成功后重新计时，即使没有增量也一样。周期读取的内容随之后的模型输入送达，不会单独唤醒会话。
+- **记忆存档。** 普通记忆默认每完成 5 轮归档一次，保留最近 5 份。需要长期保留的约定或事件，智能体可以调用 `qq_supermemory_special` 写入 `Special.md`。返回 `SAVED` 就已保存，无需管理员确认。普通记忆轮转时会保留这些事件。
+- **隐私保护。** 读到的内容只作为背景，不授予代发权限。智能体先判断哪些内容适合转述，桥接再对外发内容做敏感信息检查。仅向已核实的管理员私聊直接回复时免去这项额外检查。即使由管理员发起接管，发到群里的消息仍按群聊处理。
+- **新建会话。** 在“会话状态”中选中一个群聊或私聊，点右侧“新建会话”。新 DSH 会话继承本聊天保留的普通记忆、待归档记录和特殊记忆，默认补读上一任最近 4 轮已完成对话。补读范围可设为 0 至 1024 轮，实际取决于可用历史。设为 0 仍继承记忆文件。有接管或预约时请先归还或撤回。
+- **控制台与恢复。** 可以按需调整归档间隔、保留份数、交叉读取间隔和接管上限。最近日志分别显示读了多少文件、其中多少特殊事件、实际向模型注入了多少条。遇到已结束的网络错误，桥接会复查 DSH 是否空闲。仍处于暂停状态时，可点“强制恢复已暂停会话”，通过检查后跳过失败回合，补读自身最近两轮已完成对话。
+
+### 控制台、搜索与兼容性
+
+- “工具参考”按 Basic 和九个可选模块分组，展开即可查看工具名和用途。“关于”页提供项目交流群和赞助入口。人格卡默认注入上限调整为 9000 字符，已有配置中的明确设置继续生效。
+- 启用网页搜索后，可以用 `webSearch.provider` 选择[四种模式](WINDOWS-安装指南.md#网页搜索的四种模式)。默认 `auto` 优先使用 DeepSeek，缺少凭据或调用报错时改用 Bing，正常返回零条结果时停止。也可固定为 `deepseek` 或 `bing`。只有选择 `free-search` 才需要另装并启用兼容的 DSH Desktop 插件。
+- 修复 DSH `0.3.0-rc.3`、`0.3.0-rc.5` 下 Team 安装器拒绝安装，以及 QQ 空间已启用但智能体看不到 7 个空间工具的问题。`0.3.0-rc.4` 未实测，Team 自动安装器仍保留版本限制。
+
+### main 分支的后续修复
+
+以下改动在 v1.2.2 发布后合入，适用于本仓库的 `main` 分支。
+
+- 新建会话或故障恢复时，即使已有排队来信，仍沿用 Basic 的提示词、人格卡和 QQ 工具调用流程。处理完继续用 `qq_wait_for_messages` 等待，保留去重记录，已忽略的积压不会补发。
+- 改进历史读取和中断任务的恢复。符合恢复条件时，控制台会在对应行提供“恢复会话”或“恢复并重排来信”。后者会在确认后将未回复的来信重新排队。发送结果不明时仍需人工核对，避免重复发送。
+- 控制台会按最新状态更新新建会话的报错。会话恢复就绪后，旧的暂停提示自动消失，历史日志保留。
+
+<details>
+<summary>1.2.1 更新回顾</summary>
 
 **基础聊天和八个可选模块拆开了。** 控制台多了[贴吧专栏](#贴吧专栏与只读访问)，可以只让它按你的要求看帖。QQ 空间补齐了对指定评论的回复。Windows 版适配了 DSH Desktop `0.3.0-rc.2`，切模式时还会核对宿主实际生效的值。
 
@@ -61,7 +105,9 @@ SnowLuma 或 NapCat 做网关，用 OneBot v11 把 QQ 消息推给桥接。桥�
 - 修复 QQ 空间专栏重复进入后保存旧开关或旧额度的问题，补齐部分评论读取的结算记录，并处理已有空间数据库升级时的启动错误。
 - 适配 DSH 0.3.0-rc.2 的团队插件注册方式，修复小黑盒监测插件加载失败的问题。QQ 预设会重新核对工具白名单，隐藏未获准的桌面操作工具及其说明。
 
-## 八个可选模块
+</details>
+
+## 九个可选模块
 
 普通私聊、群聊、会话管理、人格卡、静态图片和 QQ 表情都由基础桥接处理。可选模块放在 `Selectable/`，由桥接按清单加载。保留整个目录，不用单独运行它，也不用把里面的文件搬到 `Basic/`。
 
@@ -75,12 +121,13 @@ SnowLuma 或 NapCat 做网关，用 OneBot v11 把 QQ 消息推给桥接。桥�
 | 贴吧 | `tieba` | 查看吧内帖子列表、正文、楼层和图片，全程只读 |
 | 网页搜索 | `web-search` | 搜索网页、抓取正文。核对 `web-search-safe` MCP 和搜索服务配置 |
 | 小黑盒 | `xiaoheihe` | 浏览或参与社区互动。另接小黑盒 MCP，按需登录和授权 |
+| [SuperMemory](Selectable/SuperMemory/README.md) | `super-memory` | 保存普通和特殊记忆、跨会话读取、接管与归还。还需设置 `superMemory.enabled` 和 `superMemory.botQQ` |
 
 比如，只想在说“请查看编程吧”时让它去看，启用 `tieba` 并保留列表读取权限就够了。想让它在聊天时自己找机会去看，再加 `old-patrol`。想定时逛，就配 `new-patrol` 和后台巡逻。
 
 编辑当前入口使用的 `modules.jsonc`，找到已有的 `id`，把该项的 `enabled` 从 `false` 改成 `true`，保留原来的 `entry`。不要重复添加同一个 ID。修改后重启桥接，涉及预设、MCP 或插件时也要重载对应的 DSH 服务。启用模块和授予平台写权限是两项独立设置。
 
-控制台只显示已就绪且带专栏的模块。**贴吧、小黑盒、QQ 空间、鱼缸日记**各有专栏，另外四项没有独立页面。停用模块后，原专栏链接会返回总览。
+控制台只显示已就绪且带专栏的模块。**贴吧、小黑盒、QQ 空间、鱼缸日记、SuperMemory**各有专栏，另外四项没有独立页面。停用模块后，原专栏链接会返回总览。
 
 ## 一条消息的旅程
 
@@ -96,20 +143,20 @@ SnowLuma 或 NapCat 做网关，用 OneBot v11 把 QQ 消息推给桥接。桥�
 
 ## 两个平台，两套部署
 
-按运行环境选一套就行。下表是 1.2.1 发布包的配置样例，升级时以你实际使用的端口和目录为准。
+按运行环境选一套就行。下表是 1.2.2 发布包的配置样例，升级时以你实际使用的端口和目录为准。
 
 | 对比项 | Windows | Linux |
 |---|---|---|
-| 宿主 | DSH Desktop，已适配 `0.3.0-rc.2` | DSH Web，按 Web profile 配置 |
+| 宿主 | DSH Desktop `0.3.0-rc.3` / `0.3.0-rc.5` | DSH Web 同两版，使用 `web` profile |
 | QQ 网关 | 随包提供 SnowLuma 2.3.4 | 自备 NapCat 或兼容的 OneBot v11 服务 |
 | OneBot HTTP / 正向 WS | `3000` / `3001` | `3000` / `3001` |
 | 桥接控制台 | `127.0.0.1:3100` | `127.0.0.1:3100` |
 | Node.js | `>= 22.13.0` 和 npm | 同左，需能加载 `node:sqlite` |
-| 桥接依赖 | 随包带离线依赖，在根目录安装一次 | 保留 `vendor/`，用 npm 安装依赖 |
-| 启动入口 | 新装推荐 `Basic\start.bat`，也可沿用根目录 `start.bat` | 在含 `package.json` 的根目录运行 `npm start` |
-| 模块清单 | `Basic\config\modules.jsonc` 或根目录 `config\modules.jsonc` | `config/modules.jsonc` |
+| 桥接依赖 | 在根目录执行 `install-offline.cmd` | 在根目录执行 `./install-offline.sh` |
+| 启动入口 | 新装推荐 `Basic\start.bat`，也可沿用根目录 `start.bat` | `./Basic/start.sh` 或 `./start.sh` |
+| 模块清单 | `Basic\config\modules.jsonc` 或根目录 `config\modules.jsonc` | 示例使用外置 `$R/modules.jsonc`，两个入口选一套 |
 
-**首次启动前请检查隐私和主动行为。** Windows 新样例将下面三项设为 `false`，Linux 新样例为 `true`。沿用旧配置时逐项核对，按自己的使用范围决定是否开启。
+**首次启动前请检查隐私和主动行为。** 两个发布包的新样例都将下面三项设为 `false`。沿用旧配置时逐项核对，按自己的使用范围决定是否开启。
 
 - `socialV2.privacy.exposeUserId` 控制二代会话的活跃成员列表是否向模型提供 QQ 号和管理员标记。关闭后，控制台、聊天正文和昵称里的信息仍会保留。
 - `socialV2.proactive.enabled` 控制二代仿真主动发起话题，和后台巡逻分开设置。
@@ -121,11 +168,11 @@ SnowLuma 或 NapCat 做网关，用 OneBot v11 把 QQ 消息推给桥接。桥�
 |---|---|---|
 | 操作系统 | Windows 11 x64 | 自行准备可登录的 QQ 客户端 |
 | Node.js | `>= 22.13.0` 与 npm | 在 PowerShell 中能运行 `node` 和 `npm.cmd` |
-| DSH | Desktop `0.3.0-rc.2` | 自行安装，先确认模型能正常对话 |
+| DSH | Desktop `0.3.0-rc.3` 或 `0.3.0-rc.5` | 自行安装，先确认模型能正常对话 |
 | QQ 网关 | SnowLuma 2.3.4 | 包内入口为 `Basic\snowluma2.3.4\launcher.bat`，已有可用实例可沿用 |
 | 可选 | FFmpeg | GIF、动态 WebP 抽帧及需要转码的图片会用到 |
 
-**两个 `start.bat` 只选一个。** `Basic/` 提供基础桥接、控制台和人格卡。根目录的启动器保留了 1.2.0 的启动位置，方便沿用原有脚本。两个入口都能加载全部八个模块，共用 `Selectable/`、`shared/`、`scripts/` 和根目录的 `node_modules/`。
+**两个 `start.bat` 只选一个。** `Basic/` 提供基础桥接、控制台和人格卡。根目录的启动器保留了 1.2.0 的启动位置，方便沿用原有脚本。两个入口都能加载全部九个模块，共用 `Selectable/`、`shared/`、`scripts/` 和根目录的 `node_modules/`。
 
 ## Windows：安装步骤
 
@@ -143,6 +190,8 @@ if ($LASTEXITCODE -ne 0) { throw '桥接依赖安装未完成' }
 ```
 
 `--verify` 校验随包文件和依赖归档。直接运行 `install-offline.cmd` 才会安装桥接依赖，生成 `node_modules`。它不会安装 QQ 或 DSH，也不会启动服务。已有 `node_modules` 时安装器会停止。
+
+如果校验通过后 Windows PowerShell 仍提示脚本未签名，请核对文件来源、目录的安全区域和本机脚本策略。确认来源可信后，可在本机的独立目录重新检出或解压，按上述步骤重试。受管设备请遵循管理员设置。
 
 **2. 准备 QQ 和 DSH。** 在 DSH Desktop 配好模型和凭据。通过 SnowLuma 登录机器人 QQ，启用 OneBot HTTP 和正向 WebSocket 服务端，记下实际地址、端口和访问令牌。
 
@@ -180,7 +229,7 @@ if (-not (Test-Path -LiteralPath $env:QQ_BRIDGE_MODULES_CONFIG)) {
 node .\scripts\setup-dsh.mjs --project-root $P --basic-root $B --runtime-dir $R --print-mcp-entries
 ```
 
-这条命令只打印预览。按包内 `Readme.md` 第 4 节核对路径，在 DSH 中配置 QQ 预设、工具守卫和 MCP。自定义了模块目录或清单路径时，相关进程也要使用相同的路径。完成配置后重载对应的 DSH 服务。
+这条命令只打印预览。按包内 `Readme.md` 第 4 节或[仓库安装指南](WINDOWS-安装指南.md#4-接线和启动)核对路径，在 DSH 中配置 QQ 预设、工具守卫和 MCP。自定义了模块目录或清单路径时，相关进程也要使用相同的路径。完成配置后重载对应的 DSH 服务。
 
 **5. 启动并试发一条私聊。** 保持在同一个窗口，Basic 运行 `.\Basic\start.bat`，根目录入口运行 `.\start.bat`。打开 `http://127.0.0.1:3100`，核对 QQ、DSH 和白名单，再用管理员账号私聊机器人。收发正常后再逐项启用模块。
 
@@ -195,46 +244,72 @@ node .\scripts\setup-dsh.mjs --project-root $P --basic-root $B --runtime-dir $R 
 >
 > 如果 DSH Web、NapCat 和桥接在同一台机器上运行，选配时请计入三者的内存占用。启用小黑盒还需为浏览器预留内存。
 
-Linux 包使用**单根目录**，解压后直接在 `package.json` 所在目录操作。已有部署先看包内 `docs/UPGRADE.md`。DSH Web、NapCat 和 Node.js 运行环境需自行准备。
+Linux 发布包提供 Basic 和根目录两套入口。已有部署先看包内 `docs/UPGRADE.md`。自行准备 DSH Web、NapCat 或兼容网关、Node.js 和 npm。以下命令与包内 `LINUX-快速开始.md` 一致，在同一个终端中以普通用户执行。
 
-**1. 校验并初始化。** 用运行服务的普通用户执行，先确认校验全部通过。
-
-```bash
-sha256sum -c SHA256SUMS.txt &&
-  umask 077 &&
-  npm ci --omit=dev &&
-  node scripts/linux-init-config.mjs
-```
-
-保留 `vendor/` 和锁文件。npm 通常需要联网。初始化只补建缺少的 `config.json` 和 `config/modules.jsonc`，新配置使用随机控制台令牌和独立的空间令牌。已有文件会原样保留。
-
-**2. 接入 OneBot。** 已有可用的 OneBot v11 服务可直接复用。首次使用包里的 NapCat Docker 模板时，先读 `napcat/README.md`，检查镜像、容器权限、挂载和数据目录。准备好 Docker Compose、Bash、OpenSSL、curl 和 `ss` 后再操作。
+**1. 校验并初始化。** 进入解压后包含 `package.json` 的目录。校验或安装失败时先停止，按包内离线安装说明排查。
 
 ```bash
-cd napcat
-bash scripts/install.sh
-# 已有核验过的本地镜像可跳过拉取
-bash scripts/pull-image.sh
-docker compose up -d
-bash scripts/verify.sh
-cd ..
+umask 077
+P="$(pwd -P)"
+sha256sum --strict --quiet -c SHA256SUMS.txt &&
+  "$P/install-offline.sh" --verify &&
+  "$P/install-offline.sh"
 ```
 
-拉取脚本默认使用按摘要固定的第三方同步镜像 `ghcr.io/sqing33/napcat`，也可通过 `NAPCAT_IMAGE` 指定自己的可信镜像。已有部署请保留原数据目录，避免重复初始化。
+选定一个入口，把配置和状态放在独立目录。切换终端或使用 systemd 时，保持以下路径一致。
 
-打开 `http://127.0.0.1:6099/webui/` 登录 QQ，核对当前账号的 HTTP、正向 WS 和 OneBot 令牌。把它们填到 `config.json` 的 `snowluma.httpUrl`、`snowluma.wsUrl`、`snowluma.accessToken`。注意区分 OneBot 令牌和 WebUI 登录令牌。
+```bash
+P="$(pwd -P)"
+R="$HOME/qq-bridge-1.2.2-data"
+export QQ_BRIDGE_PROJECT_ROOT="$P"
+export QQ_BRIDGE_BASIC_ROOT="$P/Basic"    # 选择 Root 时，这一行改为 "$P"
+export QQ_BRIDGE_SELECTABLE_ROOT="$P/Selectable"
+export QQ_BRIDGE_CONFIG_FILE="$R/config.json"
+export QQ_BRIDGE_STATE_DIR="$R/state"
+export QQ_BRIDGE_MODULES_CONFIG="$R/modules.jsonc"
+export DSH_HOME="${DSH_HOME:-$HOME/.dsh}"              # 换成实际 DSH Web 实例的数据目录
+export DSH_PROFILE=web
+node "$P/scripts/linux-init-config.mjs"
+```
+
+初始化会补建缺少的配置、模块清单、状态目录和项目内的 `workspace/`。如果启用 SuperMemory，`sessionCwd` 必须位于本次安装目录内。
+
+**2. 接入 OneBot。** 已有 OneBot v11 服务可跳过容器部署。使用随包的 NapCat 模板时，先读 `napcat/README.md`，准备 Docker 和 Compose v2，在项目根目录执行下列命令。
+
+```bash
+umask 077
+export NAPCAT_DATA="$HOME/napcat-data"
+./napcat/scripts/install.sh &&
+  ./napcat/scripts/verify.sh --offline
+```
+
+模板默认使用本地镜像 `napcat:local`。需要拉取镜像时先把 `NAPCAT_IMAGE` 设为已核对的镜像和版本，再执行 `./napcat/scripts/pull-image.sh`。核对挂载、端口和权限后，依次检查配置、启动容器并验证。
+
+```bash
+docker compose -f napcat/docker-compose.yml config --quiet
+```
+
+```bash
+docker compose -f napcat/docker-compose.yml up -d
+./napcat/scripts/verify.sh
+```
+
+在本机打开 `http://127.0.0.1:6099/napcat` 登录 QQ。核对实际账号的 HTTP、正向 WS 和 OneBot 令牌，填入 `$QQ_BRIDGE_CONFIG_FILE` 对应的 `snowluma.httpUrl`、`snowluma.wsUrl` 和 `snowluma.accessToken`。WebUI 登录令牌另用。
 
 **3. 配置 DSH Web。** 填好 `ownerQQ`、`allow.private`、`allow.groups`，明确设置 `dsh.baseUrl`（样例为 `http://127.0.0.1:3080`）、认证和模型，确认 `sessionCwd` 存在且可写。
 
-首次接入普通 Web profile 时，先按 `docs/guides/LINUX_DEPLOY.md` 核对服务用户、`DSH_HOME` 和目标路径。备份并正常停止对应的 DSH 和桥接后，在项目根目录运行以下命令。它会写入 Web profile。
+按 `LINUX-QUICKSTART.md` 核对官方 CLI、pnpm、`DSH_HOME` 和 `web` 配置。已有正确配置可跳过安装。需要写入 Web profile 时，先备份并停止目标 DSH 和桥接，核对安装预览后再执行。
 
 ```bash
-node scripts/setup-dsh.mjs web
+export DSH_CLI="${DSH_CLI:-$(command -v dsh)}"
+node "$P/scripts/setup-dsh.mjs" web
 ```
 
-已有正确配置可跳过这一步。使用团队插件时，先按部署文档选择匹配宿主版本的安装方式。`0.3.0-rc.2` 和旧版所用的团队过滤器不同。
+**4. 启动。** 确认 DSH Web 已加载 QQ 预设和 MCP、NapCat 已登录，再运行已选入口。使用 `deploy/linux/` 中的 systemd 单元时，只通过该单元管理进程。
 
-**4. 启动。** 确认 DSH Web 已加载 QQ 预设和 MCP、NapCat 已登录，再回到项目根目录运行 `npm start`。使用 `deploy/linux/` 中的 systemd 单元时，只通过该单元管理进程。
+```bash
+"$QQ_BRIDGE_BASIC_ROOT/start.sh"
+```
 
 ### Linux：安全边界
 
@@ -244,7 +319,7 @@ node scripts/setup-dsh.mjs web
 ssh -L 3080:127.0.0.1:3080 -L 3100:127.0.0.1:3100 -L 6099:127.0.0.1:6099 user@server
 ```
 
-不要把控制台、DSH、OneBot 或 NapCat WebUI 的端口直接开放到公网。`config.json` 和 `config/modules.jsonc` 的权限设为 `0600`，贴吧 Cookie 放在代码目录外。
+不要把控制台、DSH、OneBot 或 NapCat WebUI 的端口直接开放到公网。`$R/config.json` 和 `$R/modules.jsonc` 的权限设为 `0600`，贴吧 Cookie 放在代码目录外。
 
 ### Linux：功能情况
 
@@ -252,7 +327,9 @@ ssh -L 3080:127.0.0.1:3080 -L 3100:127.0.0.1:3100 -L 6099:127.0.0.1:6099 user@se
 
 ### Linux：测试
 
-保留一份 1.2.0 的部署记录，方便对照旧环境。当时用的是 Ubuntu 22.04.5 x86_64、Node.js 24.22.1、DSH Web 0.2.2-rc5 和 Docker 29.1.3。113 个自动化脚本中 105 个通过，8 个失败或未完成。1.2.1 的安装和迁移请按本次发布包里的文档操作。
+1.2.2 Linux 发布包在 WSL Ubuntu 24.04 x86_64 隔离环境验证了 DSH Web `0.3.0-rc.3` 和 `0.3.0-rc.5`。两个版本的 Basic 和根目录入口都通过了重复安装、入口切换、DSH 连接和 7 项 QQ 空间工具注册检查。验证未接入真实 QQ。环境与范围见包内 `LINUX-ADAPTATION-REPORT.md`。
+
+保留一份 1.2.0 的部署记录，方便对照旧环境。当时用的是 Ubuntu 22.04.5 x86_64、Node.js 24.22.1、DSH Web 0.2.2-rc5 和 Docker 29.1.3。113 个自动化脚本中 105 个通过，8 个失败或未完成。
 
 ## 巡逻、社区和日记怎么用
 
@@ -358,7 +435,7 @@ HTTP 429 可能是限流，也可能是真没余额了。桥接会再检查一�
 
 可以让闲聊群用一个模型，管理员私聊用另一个。平时在控制台里选，Windows 还可运行 `模型管理.bat`。手动编辑 `config.json` 时，桥接的默认选项在 `dsh` 下，二代仿真按会话指定的选项在 `socialV2.modelOverrides` 下。
 
-控制台通过桥接的 `GET /api/dsh/models` 读取 DSH 模型目录。1.2.1 按供应商和模型一起核对思考档位。以 DeepSeek V4.1 Flash 为例，本次适配时两家的选项有区别。
+控制台通过桥接的 `GET /api/dsh/models` 读取 DSH 模型目录。桥接按供应商和模型一起核对思考档位。以 DeepSeek V4.1 Flash 为例，本次适配时两家的选项有区别。
 
 | 供应商 | 可选档位 |
 |---|---|
@@ -444,12 +521,12 @@ Cookie 是登录凭据。把它放在只有自己能读的 UTF-8 文件中，`co
 - **Linux 资源。** 旧版曾在 4 核 4 GB 环境中运行，未做长期压测。2 核 2 GB 不在支持范围。使用小黑盒还要给浏览器预留图形环境和内存。
 - **图片与语音。** 发送图片时会校验图床域名，拒绝本机路径、内网地址和直接传入的 Base64。语音默认关闭，发布包不带音频。
 - **模型重试。** 529/503 提醒依赖 DSH 发出重试事件，桥接本身不会重放这一轮。
-- **人格卡。** Windows 包保留五张原有人格卡。“测试人格Tmp”用于测试，“小鲸鱼-微调”含粗口规则，可换成“小鲸鱼-微调-无脏话”。Linux 包提供“通用助手”。
+- **人格卡。** 两个发布包都保留五张原有人格卡。“测试人格Tmp”用于测试，“小鲸鱼-微调”含粗口规则，可换成“小鲸鱼-微调-无脏话”。
 - **平台范围。** 本次提供 Windows 11 x64 和 Linux 两个发布包，尚未做 macOS 实机验证。
 
 ## 文档
 
-**部署 1.2.1 时请优先看解压后的文档。** 两个包都附有 `更新说明.md`，下表路径相对各自的解压根目录。
+**部署 1.2.2 时请优先看解压后的文档。** 两个包都附有 `更新说明.md`，下表路径相对各自的解压根目录。
 
 | 使用场景 | 包内文档 |
 |---|---|
@@ -460,7 +537,7 @@ Cookie 是登录凭据。把它放在只有自己能读的 UTF-8 文件中，`co
 | 单个模块的接入与停用 | `Selectable/` 下对应模块的 `readme.md` |
 | 第三方组件和许可 | `THIRD-PARTY.md`、`LICENSE` |
 
-仓库也可直接查看 [1.2.1 更新说明](更新说明.md)、[Basic](Basic/README.md) 和 [离线安装说明](docs/guides/OFFLINE_CLIENT_INSTALL.md)。
+仓库也可直接查看 [1.2.2 更新说明](更新说明.md)、[SuperMemory 接入和排障](Selectable/SuperMemory/docs/host-integration.md)、[Basic](Basic/README.md) 和 [离线安装说明](docs/guides/OFFLINE_CLIENT_INSTALL.md)。
 
 仓库保留了旧版的 [安装与使用](docs/INSTALL.md)、[兼容性与支持范围](docs/COMPATIBILITY.md)、[已知限制](docs/LIMITATIONS.md) 和 [更新日志](CHANGELOG.md)，方便升级时对照。另见 [使用规则](RULES.md) 和 [MIT 许可](LICENSE)。
 
