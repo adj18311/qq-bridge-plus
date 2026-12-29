@@ -1,6 +1,6 @@
 # QQ Bridge Plus
 
-[![version](https://img.shields.io/badge/version-1.2.2-blue)](https://github.com/adj18311/qq-bridge-plus/releases/tag/v1.2.2)
+[![version](https://img.shields.io/badge/version-1.2.3-blue)](https://github.com/adj18311/qq-bridge-plus/releases/tag/v1.2.3)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/platform-Windows%2011%20x64%20%7C%20Linux-lightgrey)
 [![upstream](https://img.shields.io/badge/upstream-Derpyu520%2Fqq--bridge-informational)](https://github.com/Derpyu520/qq-bridge)
@@ -12,27 +12,27 @@
 ## QQ交流群:1134618762
 ## 小黑盒账号:菜王0
 
-## 下载 v1.2.2
+## 下载 v1.2.3
 
 | 运行环境 | 下载发布包 | 解压后先看 |
 |---|---|---|
-| Windows 11 x64 · DSH Desktop + SnowLuma | [qq-bridge-plus1.2.2-Win11-DSH.zip](https://github.com/adj18311/qq-bridge-plus/releases/download/v1.2.2/qq-bridge-plus1.2.2-Win11-DSH.zip) | `Readme.md` |
-| Linux · DSH Web + NapCat | [qq-bridge-plus1.2.2-Linux-dshweb.zip](https://github.com/adj18311/qq-bridge-plus/releases/download/v1.2.2/qq-bridge-plus1.2.2-Linux-dshweb.zip) | `LINUX-快速开始.md` |
+| Windows 11 x64 · DSH Desktop + SnowLuma | [qq-bridge-plus1.2.3-Win11-DSH.zip](https://github.com/adj18311/qq-bridge-plus/releases/download/v1.2.3/qq-bridge-plus1.2.3-Win11-DSH.zip) | `Readme.md` |
+| Linux · DSH Web + NapCat | [qq-bridge-plus1.2.3-Linux-dshweb.zip](https://github.com/adj18311/qq-bridge-plus/releases/download/v1.2.3/qq-bridge-plus1.2.3-Linux-dshweb.zip) | `LINUX-快速开始.md` |
 
-本页安装步骤按 [v1.2.2 的两个发布包](https://github.com/adj18311/qq-bridge-plus/releases/tag/v1.2.2) 编写。请在 **Assets** 中选上表的 ZIP。GitHub 自动生成的 `Source code` 对应打标签时的仓库快照。
+本页安装步骤按 [v1.2.3 的两个发布包](https://github.com/adj18311/qq-bridge-plus/releases/tag/v1.2.3) 编写。请在 **Assets** 中选上表的 ZIP。GitHub 自动生成的 `Source code` 对应打标签时的仓库快照。
 
 **直接克隆 `main`** 可以按 [Windows 安装指南](WINDOWS-安装指南.md) 部署。仓库包含桥接、九个可选模块和离线依赖，需另行准备 QQ 网关。Linux 部署脚本和 NapCat 模板在上方的 Linux ZIP 中。请使用当前目录自带的 `SHA256SUMS.txt` 校验文件。
 
-**2026-12-27 修订**　上方两个 ZIP 均已同步 [SuperMemory 会话恢复修复](#main-分支的后续修复)。如果你在 12 月 26 日下载过 v1.2.2，请重新下载对应平台的 ZIP。版本号和文件名保持不变。
+**v1.2.3 主要更新**　集中修复了 SuperMemory 和桥接层的大量 Bug，并完成了对 **DSH 0.4.0-rc1** 的适配。Windows 和 Linux 两个发布包均已更新。
 
 > [!IMPORTANT]
 > **九个可选模块默认全部关闭，包括 SuperMemory。** 只用基础聊天，配置好网关、DSH 和白名单即可。需要扩展功能时，在当前入口的 `modules.jsonc` 中逐项启用。平台写权限另行设置。
 
 **从旧版升级** 请先停止桥接，备份 `config.json`、`modules.jsonc`、完整的 `state/`（含 SQLite 附属文件）、日记、插件账本和自定义人格卡。用过 SuperMemory 的用户还要保留项目根目录的 `SuperMemory/`。把新包解压到独立目录，按样例补齐缺少的配置，保留旧目录以便回退。
 
-[本版更新](#122-更新了什么) · [SuperMemory](#supermemory) · [九个可选模块](#九个可选模块) · [Windows 安装](#windows安装步骤) · [Linux 安装](#linux装法) · [贴吧设置](#贴吧专栏与只读访问)
+[本版更新](#123-更新了什么) · [SuperMemory](#supermemory) · [九个可选模块](#九个可选模块) · [Windows 安装](#windows安装步骤) · [Linux 安装](#linux装法) · [贴吧设置](#贴吧专栏与只读访问)
 
-视频教程有 [上游的基础接入演示](https://www.bilibili.com/video/BV1ss8R6zERG/) 和 [Plus 1.2.0 更新讲解](https://www.bilibili.com/video/BV1PKkszeEDX)。1.2.2 的目录和开关以本页及包内文档为准。
+视频教程有 [上游的基础接入演示](https://www.bilibili.com/video/BV1ss8R6zERG/) 和 [Plus 1.2.0 更新讲解](https://www.bilibili.com/video/BV1PKkszeEDX)。1.2.3 的目录和开关以本页及包内文档为准。
 
 用得着的话，点个 Star。也欢迎加入 QQ 交流群 1134618762。
 
@@ -48,11 +48,13 @@ SnowLuma 或 NapCat 做网关，用 OneBot v11 把 QQ 消息推给桥接。桥�
 
 适合手边有台常开的 Windows 机器或 Linux 服务器，已经在用 DSH，想让自己的智能体在 QQ 群里有个身份的人。
 
-## 1.2.2 更新了什么
+## 1.2.3 更新了什么
 
-本版新增可选的 **SuperMemory 记忆框架**。每个群聊和私聊分别保存记忆。换一个 DSH 会话时，智能体可以接着上次的话题聊。需要它跨群参与讨论时，可以让它临时接管其他会话，也可以只让它定期读取其他会话的记忆。
+本版重点修复了断线重连后会话长时间暂停、切换白名单时来信丢失或重复处理、接管状态误判，以及跨会话记忆尚未注入就被标为已读等问题。
 
 ### SuperMemory
+
+**SuperMemory** 是可选的记忆框架。每个群聊和私聊分别保存记忆。换一个 DSH 会话时，智能体可以接着上次的话题聊。需要它跨群参与讨论时，可以让它临时接管其他会话，也可以只让它定期读取其他会话的记忆。
 
 **怎样启用**
 
@@ -76,11 +78,11 @@ SnowLuma 或 NapCat 做网关，用 OneBot v11 把 QQ 消息推给桥接。桥�
 
 - “工具参考”按 Basic 和九个可选模块分组，展开即可查看工具名和用途。“关于”页提供项目交流群和赞助入口。人格卡默认注入上限调整为 9000 字符，已有配置中的明确设置继续生效。
 - 启用网页搜索后，可以用 `webSearch.provider` 选择[四种模式](WINDOWS-安装指南.md#网页搜索的四种模式)。默认 `auto` 优先使用 DeepSeek，缺少凭据或调用报错时改用 Bing，正常返回零条结果时停止。也可固定为 `deepseek` 或 `bing`。只有选择 `free-search` 才需要另装并启用兼容的 DSH Desktop 插件。
-- 修复 DSH `0.3.0-rc.3`、`0.3.0-rc.5` 下 Team 安装器拒绝安装，以及 QQ 空间已启用但智能体看不到 7 个空间工具的问题。`0.3.0-rc.4` 未实测，Team 自动安装器仍保留版本限制。
+- Team 安装器和 QQ 空间插件现已适配 DSH `0.4.0-rc.1`，继续支持 `0.3.0-rc.3`、`0.3.0-rc.5`。修复了安装器拒绝兼容版本，以及 QQ 空间已启用但智能体看不到 7 个空间工具的问题。`0.3.0-rc.4` 未实测，Team 自动安装器仍保留版本限制。
 
 ### main 分支的后续修复
 
-以下修复已同步至 `main` 分支和 12 月 27 日更新的 Windows、Linux 两个发布包。
+以下会话恢复改进已同步至 `main` 分支和 v1.2.3 的 Windows、Linux 发布包。
 
 - 新建会话或故障恢复时，即使已有排队来信，仍沿用 Basic 的提示词、人格卡和 QQ 工具调用流程。处理完继续用 `qq_wait_for_messages` 等待，保留去重记录，已忽略的积压不会补发。
 - 改进历史读取和中断任务的恢复。符合恢复条件时，控制台会在对应行提供“恢复会话”或“恢复并重排来信”。后者会在确认后将未回复的来信重新排队。发送结果不明时仍需人工核对，避免重复发送。
@@ -143,11 +145,11 @@ SnowLuma 或 NapCat 做网关，用 OneBot v11 把 QQ 消息推给桥接。桥�
 
 ## 两个平台，两套部署
 
-按运行环境选一套就行。下表是 1.2.2 发布包的配置样例，升级时以你实际使用的端口和目录为准。
+按运行环境选一套就行。下表是 1.2.3 发布包的配置样例，升级时以你实际使用的端口和目录为准。
 
 | 对比项 | Windows | Linux |
 |---|---|---|
-| 宿主 | DSH Desktop `0.3.0-rc.3` / `0.3.0-rc.5` | DSH Web 同两版，使用 `web` profile |
+| 宿主 | DSH Desktop `0.4.0-rc.1` / `0.3.0-rc.3` / `0.3.0-rc.5` | DSH Web 同三版，使用 `web` profile |
 | QQ 网关 | 随包提供 SnowLuma 2.3.4 | 自备 NapCat 或兼容的 OneBot v11 服务 |
 | OneBot HTTP / 正向 WS | `3000` / `3001` | `3000` / `3001` |
 | 桥接控制台 | `127.0.0.1:3100` | `127.0.0.1:3100` |
@@ -168,7 +170,7 @@ SnowLuma 或 NapCat 做网关，用 OneBot v11 把 QQ 消息推给桥接。桥�
 |---|---|---|
 | 操作系统 | Windows 11 x64 | 自行准备可登录的 QQ 客户端 |
 | Node.js | `>= 22.13.0` 与 npm | 在 PowerShell 中能运行 `node` 和 `npm.cmd` |
-| DSH | Desktop `0.3.0-rc.3` 或 `0.3.0-rc.5` | 自行安装，先确认模型能正常对话 |
+| DSH | Desktop `0.4.0-rc.1`、`0.3.0-rc.3` 或 `0.3.0-rc.5` | 自行安装，先确认模型能正常对话 |
 | QQ 网关 | SnowLuma 2.3.4 | 包内入口为 `Basic\snowluma2.3.4\launcher.bat`，已有可用实例可沿用 |
 | 可选 | FFmpeg | GIF、动态 WebP 抽帧及需要转码的图片会用到 |
 
@@ -260,7 +262,7 @@ sha256sum --strict --quiet -c SHA256SUMS.txt &&
 
 ```bash
 P="$(pwd -P)"
-R="$HOME/qq-bridge-1.2.2-data"
+R="$HOME/qq-bridge-1.2.3-data"
 export QQ_BRIDGE_PROJECT_ROOT="$P"
 export QQ_BRIDGE_BASIC_ROOT="$P/Basic"    # 选择 Root 时，这一行改为 "$P"
 export QQ_BRIDGE_SELECTABLE_ROOT="$P/Selectable"
@@ -327,7 +329,7 @@ ssh -L 3080:127.0.0.1:3080 -L 3100:127.0.0.1:3100 -L 6099:127.0.0.1:6099 user@se
 
 ### Linux：测试
 
-1.2.2 Linux 发布包在 WSL Ubuntu 24.04 x86_64 隔离环境验证了 DSH Web `0.3.0-rc.3` 和 `0.3.0-rc.5`。两个版本的 Basic 和根目录入口都通过了重复安装、入口切换、DSH 连接和 7 项 QQ 空间工具注册检查。验证未接入真实 QQ。环境与范围见包内 `LINUX-ADAPTATION-REPORT.md`。
+1.2.3 Linux 发布包在 WSL Ubuntu 24.04 x86_64 隔离环境中完成了 DSH Web `0.4.0-rc.1` 适配验证。Basic 和根目录入口均通过重复安装、DSH 连接和 7 项 QQ 空间工具注册检查。`0.3.0-rc.3` 和 `0.3.0-rc.5` 的验证记录也保留在包内 `LINUX-ADAPTATION-REPORT.md` 中。验证未接入真实 QQ。
 
 保留一份 1.2.0 的部署记录，方便对照旧环境。当时用的是 Ubuntu 22.04.5 x86_64、Node.js 24.22.1、DSH Web 0.2.2-rc5 和 Docker 29.1.3。113 个自动化脚本中 105 个通过，8 个失败或未完成。
 
@@ -526,7 +528,7 @@ Cookie 是登录凭据。把它放在只有自己能读的 UTF-8 文件中，`co
 
 ## 文档
 
-**部署 1.2.2 时请优先看解压后的文档。** 两个包都附有 `更新说明.md`，下表路径相对各自的解压根目录。
+**部署 1.2.3 时请优先看解压后的文档。** 两个包都附有 `更新说明.md`，下表路径相对各自的解压根目录。
 
 | 使用场景 | 包内文档 |
 |---|---|
@@ -537,7 +539,7 @@ Cookie 是登录凭据。把它放在只有自己能读的 UTF-8 文件中，`co
 | 单个模块的接入与停用 | `Selectable/` 下对应模块的 `readme.md` |
 | 第三方组件和许可 | `THIRD-PARTY.md`、`LICENSE` |
 
-仓库也可直接查看 [1.2.2 更新说明](更新说明.md)、[SuperMemory 接入和排障](Selectable/SuperMemory/docs/host-integration.md)、[Basic](Basic/README.md) 和 [离线安装说明](docs/guides/OFFLINE_CLIENT_INSTALL.md)。
+另可查看 [v1.2.3 发布说明](https://github.com/adj18311/qq-bridge-plus/releases/tag/v1.2.3)、[SuperMemory 接入和排障](Selectable/SuperMemory/docs/host-integration.md)、[Basic](Basic/README.md) 和 [离线安装说明](docs/guides/OFFLINE_CLIENT_INSTALL.md)。
 
 仓库保留了旧版的 [安装与使用](docs/INSTALL.md)、[兼容性与支持范围](docs/COMPATIBILITY.md)、[已知限制](docs/LIMITATIONS.md) 和 [更新日志](CHANGELOG.md)，方便升级时对照。另见 [使用规则](RULES.md) 和 [MIT 许可](LICENSE)。
 
