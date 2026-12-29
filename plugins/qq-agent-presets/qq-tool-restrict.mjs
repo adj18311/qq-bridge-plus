@@ -491,6 +491,10 @@ const SNOWLUMA_EXACT = new Set(SNOWLUMA_TOOL_NAMES.map((tool) => `mcp__snowluma_
 export const WEB_SEARCH_TOOL_NAMES = Object.freeze(['web_fetch', 'web_search'])
 const WEB_SEARCH_EXACT = new Set(WEB_SEARCH_TOOL_NAMES.map((tool) => `mcp__web-search-safe__${tool}`))
 
+// ── Reminders 可选模块精确白名单（挂载在 web-search-safe，模块关闭时不注册，保留无害）──
+export const REMINDERS_TOOL_NAMES = Object.freeze(['qq_reminder_set', 'qq_reminder_list', 'qq_reminder_cancel'])
+const REMINDERS_EXACT = new Set(REMINDERS_TOOL_NAMES.map((tool) => `mcp__web-search-safe__${tool}`))
+
 // ⚠️ 已**没有**任何命名空间级前缀放行（SAFE_PREFIXES 退役）。
 // 为什么彻底不留一条：只要存在「前缀 → 整段放行」，就存在「服务以后新增的能力自动进来」；
 // 前四轮都在修「已知名字的写法穷尽」，那一层留着就等于洞还开着。
@@ -772,7 +776,7 @@ export function apply(ctx) {
       // snowluma 与 web-search-safe 都是**精确名**白名单（不再有命名空间前缀放行）。
       // 名单写死在文件里、人工审核；与源码的差异由测试报警，不自动同步。
       || SNOWLUMA_EXACT.has(name)
-      || WEB_SEARCH_EXACT.has(name)
+      || (WEB_SEARCH_EXACT.has(name) || REMINDERS_EXACT.has(name))
       || QZONE_READ_ONLY_EXACT.has(name)
       || QZONE_WRITE_EXACT.has(name)
   };

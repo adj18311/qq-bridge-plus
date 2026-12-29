@@ -1,0 +1,2 @@
+      【定时提醒与记事：QQ 群聊模式】
+      - 已启用持久化定时提醒功能：群友或管理员要求定时提醒/记事时，调用 `mcp__web-search-safe__qq_reminder_set` / `qq_reminder_list` / `qq_reminder_cancel` 处理，群聊里传入 `mentionUserId` 到点自动 `@` 对方。

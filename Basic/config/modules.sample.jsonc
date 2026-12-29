@@ -44,6 +44,11 @@
       "id": "super-memory",
       "enabled": false,
       "entry": "SuperMemory/index.mjs"
+    },
+    {
+      "id": "reminders",
+      "enabled": false,
+      "entry": "Reminders/index.mjs"
     }
   ]
 }

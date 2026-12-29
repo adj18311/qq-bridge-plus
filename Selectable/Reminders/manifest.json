@@ -1,0 +1,28 @@
+{
+  "id": "reminders",
+  "displayName": "定时提醒与记事（Reminders）",
+  "_comment": "静态声明文件：基础层在未接入时也能读到它，从而知道这个模块会贡献哪些预设提示片段。只读 JSON，不 import 模块代码。",
+  "requires": [],
+  "requiresBase": ["console-auth"],
+  "optional": [],
+  "mcpServer": "web-search-safe",
+  "mcpTools": [
+    "qq_reminder_set",
+    "qq_reminder_list",
+    "qq_reminder_cancel"
+  ],
+  "promptHeadings": [
+    "【定时提醒与记事：二代仿真模式】",
+    "【定时提醒与记事：QQ 群聊模式】"
+  ],
+  "promptFragments": [
+    {
+      "path": "prompt/qq-chat-v2.yml",
+      "presets": ["qq-chat-v2"]
+    },
+    {
+      "path": "prompt/qq-chat.yml",
+      "presets": ["qq-chat"]
+    }
+  ]
+}
