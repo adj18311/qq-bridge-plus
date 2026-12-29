@@ -353,7 +353,7 @@ export function desktopPreflight(options){
   const inspect=inspector(options),pending=new Map(),settling=new Map()
   const seed=Object.freeze({})
   seeds.set(seed,pending)
-  return {seed,async check(id,signal,recoveryKey){
+  return {seed,async check(id,signal,recoveryKey,onIdle){
     const slot={id,boot:true,recoveryKey}
     const previous=settling.get(id)
     settling.delete(id)
@@ -369,6 +369,8 @@ export function desktopPreflight(options){
       settling.set(id,slot.point)
       throw pendingDesktop()
     }
+    // A running, queued, or still settling turn cannot retire a native wake.
+    onIdle?.(slot.point.turn)
     pending.set(id,{choice:slot.choice,point:slot.point,interruptedTurn:slot.interruptedTurn,skippedTurn:slot.skippedTurn})
     if(recoveryKey)return {history:slot.history,skipped:slot.skippedTurn!==undefined}
   }}

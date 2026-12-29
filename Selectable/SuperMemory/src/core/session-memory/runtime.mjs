@@ -120,6 +120,8 @@ export function openBridgeRuntime(options,bridge,preparation) {
   }
   function permitted(meta) {
     const actor=byActor.get(meta.actor)
+    if(actor && !['restore','check'].includes(meta.operation) &&
+      (bridge.reachable?.(actor.key)===false||bridge.reachable?.(meta.key)===false))return false
     return !!actor&&current(owner)&&current(actor.key)&&current(meta.key)&&
       (!startup||startup.allowed(actor.key,meta.key,meta.operation))&&allow(meta)===true
   }
@@ -127,7 +129,7 @@ export function openBridgeRuntime(options,bridge,preparation) {
     const {key,token}=auth??{}
     const entry=requireChat(key)
     if(startup?.public.status(key).paused)throw Error('SUPER_PAUSED')
-    if(bridge.active()!==true||typeof token!=='string'||!token||
+    if(bridge.reachable?.(key)===false||bridge.active()!==true||typeof token!=='string'||!token||
        bridge.authenticate(key,token)!==true||bridge.toolEnabled(name)!==true)throw Error('FORBIDDEN')
     return entry.sid
   }

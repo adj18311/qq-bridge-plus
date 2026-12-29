@@ -28,6 +28,10 @@ export function createResidentPlan(options,{provider,pollMs=1000,supervision={},
     let replacement
     const live=()=>!closed&&!paused&&!issue&&lease.owned()&&bridge.active()===true
     const allowed=key=>bridge.allowed(key)===true&&bridge.session(key)===expected.get(key)
+    // Membership is transient. Keep session IDs and stores bound to the
+    // configured roster, and park only the departed bot's affected seats.
+    const reachable=key=>bridge.reachable?.(key)!==false
+    let releasedRoster
     function setProcessor(key,code){
       const prior=processorCodes.get(key)
       if(prior===code)return
@@ -40,6 +44,7 @@ export function createResidentPlan(options,{provider,pollMs=1000,supervision={},
     function processorStatus(key){
       if(!expected.has(key))return {key,code:'UNKNOWN_CHAT',phase:'UNAVAILABLE'}
       if(closed)return {key,code:'CLOSED',phase:'STOPPED'}
+      if(!reachable(key))return {key,code:'GROUP_UNAVAILABLE',phase:'SUSPENDED'}
       const driver=slots.find(s=>s.auth.key===key)?.driver.state()
       const hold=runtime.superMemory?.status(key).paused
       const last=processorCodes.get(key)
@@ -152,6 +157,24 @@ export function createResidentPlan(options,{provider,pollMs=1000,supervision={},
       if(closed||issue)return
       const stale=binding()
       if(stale)return block(stale)
+      let available=keys.filter(reachable)
+      const roster=available.join(',')
+      const returning=keys.filter(k=>bridge.returning?.(k))
+      if(available.length===keys.length)releasedRoster=undefined
+      else if(releasedRoster!==roster||returning.length){
+        try{
+          runtime.releaseDeparted(available)
+          // A return deferred by an active claim throws before this point.
+          // Re-enable rejoined groups only after their old links are gone.
+          for(const key of returning)bridge.confirmReturn?.(key)
+          if(returning.length)available=keys.filter(reachable)
+          releasedRoster=available.join(',')
+        }catch(error){
+          // A tool may still be draining. Its original claim retains the
+          // return request. Retry the release on the next poll, never replay.
+          if(error?.message!=='HOST_WORK_CONFLICT')throw error
+        }
+      }
       if(paused||!live()){
         await stop()
         if(!closed&&!issue)change(paused?'PAUSED':'WAIT_LOGIN')
@@ -162,8 +185,8 @@ export function createResidentPlan(options,{provider,pollMs=1000,supervision={},
       // and recipient and run separately from the paused model.
       if(runtime.superMemory)await runtime.superMemory.notify()
       if(!live()||binding())return
-      const candidates=keys.filter(k=>!suspended.has(k)&&!runtime.superMemory?.status(k).paused).map(readCredential)
-      if(!candidates.length){change('WAIT_ADMIN');return}
+      const candidates=available.filter(k=>!suspended.has(k)&&!runtime.superMemory?.status(k).paused).map(readCredential)
+      if(!candidates.length){await stop();if(!closed&&!issue)change('WAIT_ADMIN');return}
       if(!required.every(k=>bridge.toolEnabled(k)===true)){
         await stop()
         if(!closed&&!issue)change(runtime.superMemory?'WAIT_TOOLS':'WAIT_CREDENTIALS')
@@ -251,7 +274,7 @@ export function createResidentPlan(options,{provider,pollMs=1000,supervision={},
       // all drivers before the microtask which starts their first check.
       try{
         for(const auth of access){
-          if(slots.some(s=>s.auth.key===auth.key))continue
+          if(!reachable(auth.key)||slots.some(s=>s.auth.key===auth.key))continue
           if(runtime.superMemory&&!validToken(auth)){
             setProcessor(auth.key,'WAIT_CREDENTIALS')
             continue

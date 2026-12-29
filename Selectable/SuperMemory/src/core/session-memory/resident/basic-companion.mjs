@@ -37,6 +37,15 @@ export function basicCompanion({bridge,host,keys,startup,current,policy,log,botQ
   function verifiedTurn(id,turn){
     if(Number.isSafeInteger(turn)&&turn>(verified.get(id)??0))verified.set(id,turn)
   }
+  // A newer, verified Desktop turn supersedes this one without a terminal
+  // event. Drop only the matching lease. Never count it as a completed turn.
+  function interrupt(key,id,turn){
+    const active=open.get(key)
+    if(!active||active.id!==id||active.turn!==turn||!current(key)||host.owner(key)!==id)return false
+    open.delete(key)
+    multi?.end(key)
+    return true
+  }
   function frame(key,id,event,owned=false) {
     if(!managed.has(key)||!current(key)||id!==host.owner(key))return
     const turn=event?.data?.turn,seq=event?.seq
@@ -449,7 +458,9 @@ export function basicCompanion({bridge,host,keys,startup,current,policy,log,botQ
       const wake=service.backlogWake?.(key)
       if(wake)postponed.set(key,wake)
       else if(prior&&service.unread(key).some(m=>m.seq===prior.seq))
-        postponed.set(key,{reason:'恢复后待处理来信',seq:prior.seq})
+        // Preserve a real mention/poke on the same unread item, without
+        // transferring the old turn's ownerLetter or delegated permissions.
+        postponed.set(key,{reason:prior.reason||'恢复后待处理来信',seq:prior.seq,priority:prior.priority})
       pendingWake.add(key)
     }else pendingWake.delete(key)
     points.delete(previous)
@@ -473,7 +484,38 @@ export function basicCompanion({bridge,host,keys,startup,current,policy,log,botQ
       safe(()=>service.restore(key,wake),undefined,key)
     }
   }
+  // The archive and the native queue are separate atomic files. A process
+  // may die after observeBasic committed the round, before Basic saved its
+  // read cursor. A transfer cursor by itself is NOT proof of an answer.
+  function retireArchived(key){
+    if(!service.retireUnread||!current(key))return
+    const pending=service.unread(key)
+    if(!pending?.length)return
+    const byId=new Map()
+    for(const row of pending){
+      if(row.isSelf)continue
+      const saved=service.backlogEntry?.(key,row.seq)
+      const id=saved?.id??(row.messageId==null?null:key+':'+row.messageId)
+      if(!id||!id.startsWith(key+':'))continue
+      byId.set(id,{row,saved})
+    }
+    if(!byId.size)return
+    const done=new Set(),snap=storeFor(key).snapshot()
+    for(const rounds of [snap.pending,...snap.files]){
+      for(const round of rounds)for(const message of round.input){
+        const found=byId.get(message.id)
+        if(!found)continue
+        const {row,saved}=found
+        if(message.at!==row.time||message.uid!==(row.userId??null))continue
+        if(saved ? saved.at!==message.at||saved.uid!==message.uid||saved.text!==message.text :
+          (service.projectInboundText?.(message.text)??message.text)!==text(row))continue
+        done.add(row)
+      }
+    }
+    if(done.size)service.retireUnread(key,done)
+  }
   for(const key of keys){
+    safe(()=>retireArchived(key),undefined,key)
     const actor=host.status(key).actor
     if(actor!==host.owner(key)){
       transfers.set(key,actor)
@@ -485,5 +527,5 @@ export function basicCompanion({bridge,host,keys,startup,current,policy,log,botQ
       postponed.set(key,wake)
     }
   }
-  return Object.freeze({multi,driver,returnsBacklog,seenBacklog,busy,deferred,controls,frame,witnessed,verifiedTurn,special,restoreDesktop,start,remember,sent,committed,prompt,crossPrompt,changed,beforeReturn,settleWaiting,boundary,refresh,postpone,reset})
+  return Object.freeze({multi,driver,returnsBacklog,seenBacklog,busy,deferred,controls,frame,interrupt,witnessed,verifiedTurn,special,restoreDesktop,start,remember,sent,committed,prompt,crossPrompt,changed,beforeReturn,settleWaiting,boundary,refresh,postpone,reset})
 }

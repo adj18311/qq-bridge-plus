@@ -312,6 +312,8 @@ export class NodeApiClient extends AbstractApiClient {
     this.cookie = null;
     this.cookiePromise = null;
     this._authEpoch = 0;
+    this._desktop = new AbortController();
+    this._muxForget = null;
     this._muxSendOpen = null;
     // 持久化签名密钥的探测缓存：undefined=未探测，null=不可用，Buffer=可用。
     // 探一次就够（文件在 DSH 生命周期内不变），避免每个请求都读一次磁盘。
@@ -369,6 +371,7 @@ export class NodeApiClient extends AbstractApiClient {
    */
   async _recoverDesktopEndpoint(externalSignal) {
     const baseAtStart = this.baseUrl;
+    const desktop = this._desktop;
     const configuredBudget = Number(this.auth?.desktopRecoveryTimeoutMs);
     const budgetMs = Number.isFinite(configuredBudget) && configuredBudget > 0 ? configuredBudget : 8000;
     const deadline = Date.now() + budgetMs;
@@ -393,10 +396,10 @@ export class NodeApiClient extends AbstractApiClient {
     const remainingMs = () => deadline - Date.now();
     // 预算耗尽时 timer 可能因事件循环繁忙尚未执行，因此同时看 deadline：
     // 一旦超时，即使 fetch 之后才返回成功也绝不采用。
-    const isStale = () => recoverySignal.aborted || Date.now() >= deadline || this.baseUrl !== baseAtStart;
+    const isStale = () => recoverySignal.aborted || Date.now() >= deadline || desktop !== this._desktop || this.baseUrl !== baseAtStart;
     // 明确区分「不采用」的原因：新 base 取代、外部取消、预算耗尽（候选超时单独上报）。
     const staleReason = () => {
-      if (this.baseUrl !== baseAtStart) return 'superseded';
+      if (desktop !== this._desktop || this.baseUrl !== baseAtStart) return 'superseded';
       if (cancelledByCaller) return 'cancelled';
       if (budgetExpired || Date.now() >= deadline) return 'budget-exhausted';
       return 'cancelled';
@@ -597,9 +600,7 @@ export class NodeApiClient extends AbstractApiClient {
           });
           continue;
         }
-        this.baseUrl = origin;
-        this._preferToken = false;
-        this.invalidateAuth();
+        this._switchDesktop(origin);
         emit({ phase: 'probe', reason: 'recovered', ms: probeMs, recovered: true });
         return true;
       }
@@ -611,6 +612,17 @@ export class NodeApiClient extends AbstractApiClient {
       clearTimeout(budgetTimer);
       try { externalSignal?.removeEventListener?.('abort', onExternalAbort); } catch { /* 忽略 */ }
     }
+  }
+
+  // A newly confirmed Desktop is a hard boundary even when its port was
+  // reused. In-flight cleanup and auth retries belong to the original one.
+  _switchDesktop(origin) {
+    const previous = this._desktop;
+    this._desktop = new AbortController();
+    this.baseUrl = origin;
+    this._preferToken = false;
+    this.invalidateAuth();
+    previous.abort(Error('DSH Desktop connection changed'));
   }
 
   /** 使当前 Cookie/launch token 失效；DSH 重启或 401 后会自动重新发现最新 token。 */
@@ -625,8 +637,11 @@ export class NodeApiClient extends AbstractApiClient {
     // 而 WS 抖动/DSH 重启都会走到那里——那是常态事件，不是「铸造的 Cookie 无效」的证据。
     // 策略切换只在 _doFetchWithAuth 真正收到 401 时决定。
     this._strategy = null;
-    const discovered = discoverDshLaunchToken();
-    if (discovered) this.launchToken = discovered;
+    // A mux close does not revoke an explicitly configured launch token.
+    if (!this.tokenExplicit || !this.auth.token) {
+      const discovered = discoverDshLaunchToken();
+      if (discovered) this.launchToken = discovered;
+    }
   }
 
   /** 持久化签名密钥（惰性探测 + 记忆）。 */
@@ -702,7 +717,7 @@ export class NodeApiClient extends AbstractApiClient {
       url.search = '';
       url.hash = '';
       url.searchParams.set('token', this.launchToken);
-      const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(this.timeoutMs) });
+      const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.any([this._desktop.signal, AbortSignal.timeout(this.timeoutMs)]) });
       const setCookie = res.headers.get('set-cookie');
       await res.body?.cancel();
       if (!setCookie) throw new Error(`DSH token exchange failed: HTTP ${res.status}`);
@@ -728,10 +743,15 @@ export class NodeApiClient extends AbstractApiClient {
    * 退役会话前先移除 pending inbox，再取消正在运行的 turn。
    * DSH 的 session/cancel 保留 inbox，archiveSession 只隐藏会话，均不能代替清队列。
    */
-  async stopSessionWork(sessionId, { signal, timeoutMs = 8000 } = {}) {
+  async stopSessionWork(sessionId, { signal, timeoutMs = 8000, current } = {}) {
     if (typeof sessionId !== 'string' || !sessionId) throw new Error('sessionId is required');
     const deadline = AbortSignal.timeout(timeoutMs);
-    const sig = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const sig = AbortSignal.any([this._desktop.signal, deadline, ...(signal ? [signal] : [])]);
+    const verify = () => {
+      sig.throwIfAborted();
+      if (current && !current()) throw Error('DSH session binding changed');
+    };
+    verify();
     let removed = 0;
     let failure;
     try {
@@ -740,6 +760,7 @@ export class NodeApiClient extends AbstractApiClient {
       // _readSessionQueue 已把 inbox 项校验成 MessageId 列表（取不到 id 会直接抛错）。
       const itemIds = await this._readSessionQueue(sessionId, queueSignal);
       for (const itemId of new Set(itemIds)) {
+        verify();
         const response = await this.callUnary('session/updateQueue', {
           sessionId, itemId, action: { kind: 'remove' }
         }, sig);
@@ -751,6 +772,7 @@ export class NodeApiClient extends AbstractApiClient {
       failure = error;
     }
     try {
+      verify();
       const response = await this.callUnary('session/cancel', { sessionId }, sig);
       if (!response.result?.ok && response.result?.error?.code !== 'session/not-found') unwrap(response, 'session/cancel');
     } catch (error) {
@@ -840,7 +862,8 @@ export class NodeApiClient extends AbstractApiClient {
     });
   }
 
-  async _doFetchWithAuth(input, init, isRetry) {
+  async _doFetchWithAuth(input, init, isRetry, lifetime = this._desktop.signal) {
+    lifetime.throwIfAborted();
     const authEpoch = this._authEpoch;
     init?.signal?.throwIfAborted();
     const headers = new Headers(init?.headers);
@@ -849,29 +872,40 @@ export class NodeApiClient extends AbstractApiClient {
         const cookie = await this.ensureAuth(init?.signal);
         headers.set('cookie', cookie);
       } catch (error) {
+        lifetime.throwIfAborted();
         if (!isRetry && this.launchToken && /token exchange failed|invalidated during token exchange/i.test(error?.message ?? '')) {
           // 交换失败通常意味着那个 launch token 已经过期（DSH 重启过，日志里的是上一个
           // 进程的）。解除「改用 token」的偏好，否则客户端会一直抱着一个死 token 不放 ——
           // 这正是「一次 401 之后所有 RPC 永久失败」的成因。
-          this._preferToken = false;
-          if (authEpoch === this._authEpoch) this.invalidateAuth();
-          return this._doFetchWithAuth(input, init, true);
+          if (authEpoch === this._authEpoch) {
+            this._preferToken = false;
+            this.invalidateAuth();
+          }
+          return this._doFetchWithAuth(input, init, true, lifetime);
         }
         throw error;
       }
     }
     init?.signal?.throwIfAborted();
-    const response = await fetch(input, { ...init, headers });
+    lifetime.throwIfAborted();
+    const signal = init?.signal ? AbortSignal.any([lifetime, init.signal]) : lifetime;
+    const response = await fetch(input, { ...init, headers, signal });
+    if (lifetime.aborted) {
+      await response.body?.cancel().catch(() => {});
+      lifetime.throwIfAborted();
+    }
     if (!isRetry && response.status === 401 && this.hasAuth()) {
       await response.body?.cancel();
       // 策略切换只在**真的收到 401** 时决定（不能放在 invalidateAuth 里：那里也会被
       // WS 流结束调用）。铸造的 Cookie 被 401 ⇒ 本机密钥对不上（典型：DSH_HOME 指向了
       // 另一个 .dsh），改用 launch token；token 交换被 401 ⇒ 那个 token 已死，改回铸造。
-      if (this._strategy === 'minted' && this.launchToken) this._preferToken = true;
-      else if (this._strategy === 'token') this._preferToken = false;
-      // 同一旧 Cookie 的并发 401 只能触发一次换票，不能使已开始的新换票失效。
-      if (authEpoch === this._authEpoch) this.invalidateAuth();
-      return this._doFetchWithAuth(input, init, true);
+      lifetime.throwIfAborted();
+      if (authEpoch === this._authEpoch) {
+        if (this._strategy === 'minted' && this.launchToken) this._preferToken = true;
+        else if (this._strategy === 'token') this._preferToken = false;
+        this.invalidateAuth();
+      }
+      return this._doFetchWithAuth(input, init, true, lifetime);
     }
     return response;
   }
@@ -884,6 +918,7 @@ export class NodeApiClient extends AbstractApiClient {
    * 业务侧一律走桥接自己的 sessions/workspace/settings 门面，不依赖基类的域方法。
    */
   async callUnary(method, payload, signal, timeoutPolicy = 'default') {
+    const lifetime = this._desktop.signal;
     const endpoint = endpointOf(method);
     const message = {
       type: 'client-request',
@@ -894,6 +929,7 @@ export class NodeApiClient extends AbstractApiClient {
     this.onEnvelope(message);
     const response = await this.postJson(`/api/${endpoint}`, message, signal, timeoutPolicy);
     const full = await response.json();
+    lifetime.throwIfAborted();
     if (!full || full.type !== 'server-response' || full.rpcId !== message.rpcId || !full.result) {
       throw new Error(`invalid server-response for ${endpoint}`);
     }
@@ -945,10 +981,7 @@ export class NodeApiClient extends AbstractApiClient {
      * 都会随「历史上创建过的会话数」线性增长。
      * 已经打开的流由 DSH 在会话消失时自行结束。
      */
-    forget: (sessionId) => {
-      if (!sessionId) return;
-      this._desiredFollows.delete(String(sessionId));
-    },
+    forget: (sessionId) => this._forgetSession(sessionId),
   };
 
   openRemoteEventStream(signal, onOpen) {
@@ -956,8 +989,15 @@ export class NodeApiClient extends AbstractApiClient {
     return {
       [Symbol.asyncIterator]: () => gen,
       follow: (sessionId) => this._followSession(sessionId),
-      forget: (sessionId) => { if (sessionId) this._desiredFollows.delete(String(sessionId)); }
+      forget: (sessionId) => this._forgetSession(sessionId)
     };
+  }
+
+  _forgetSession(sessionId) {
+    if (!sessionId) return;
+    const id = String(sessionId);
+    this._desiredFollows.delete(id);
+    this._muxForget?.(id);
   }
 
   _followSession(sessionId) {
@@ -978,10 +1018,11 @@ export class NodeApiClient extends AbstractApiClient {
 
   async *_remoteMuxGenerator(signal, onOpen, snapshotSession) {
     const own = signal === undefined ? new AbortController() : undefined;
-    const sig = signal ?? own.signal;
+    const sig = AbortSignal.any([signal ?? own.signal, this._desktop.signal]);
     sig.throwIfAborted();
     await this.ensureAuth(sig);
     sig.throwIfAborted();
+    const authEpoch = this._authEpoch;
     const url = new URL('/api/remote.mux', this.baseUrl);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(url, { headers: { cookie: this.cookie } });
@@ -994,7 +1035,34 @@ export class NodeApiClient extends AbstractApiClient {
     const followed = new Set();
     const streamToSession = new Map();
     const sessionToStream = new Map();
+    const retries = new Map();
+    const attempts = new Map();
+    const subscriptions = new Map();
+    const detach = (id) => {
+      clearTimeout(retries.get(id));
+      retries.delete(id);
+      streamToSession.delete(sessionToStream.get(id));
+      sessionToStream.delete(id);
+      followed.delete(id);
+    };
+    const forget = id => { detach(id); attempts.delete(id); subscriptions.delete(id); };
+    const reopen = (sessionId, streamId, error) => {
+      detach(sessionId);
+      if (!this._desiredFollows.has(sessionId) || ended || sig.aborted) return;
+      enqueue({ kind: 'frame', envelope: { rpcId: streamId,
+        payload: { type: 'stream/error', sessionId, error } } });
+      const count = (attempts.get(sessionId) ?? 0) + 1;
+      attempts.set(sessionId, count);
+      const timer = setTimeout(() => {
+        retries.delete(sessionId);
+        if (!ended && !sig.aborted && this._desiredFollows.has(sessionId)) sendOpen(sessionId);
+      }, Math.min(60000, 2000 * 2 ** Math.min(count - 1, 5)));
+      timer.unref?.();
+      retries.set(sessionId, timer);
+    };
     const enqueue = (item) => {
+      const id = item.envelope?.payload?.sessionId;
+      if (id && subscriptions.has(id)) item.subscription = subscriptions.get(id);
       inbox.push(item);
       wake?.();
       wake = undefined;
@@ -1002,14 +1070,20 @@ export class NodeApiClient extends AbstractApiClient {
     const endStream = () => {
       if (ended) return;
       ended = true;
-      if (this._muxSendOpen === sendOpen) this._muxSendOpen = null;
-      // 连接断开（含鉴权失败/DSH 重启）时丢弃旧 Cookie，重连会重新 token exchange。
-      if (!snapshotSession && !sig.aborted) this.invalidateAuth();
+      const current = this._muxSendOpen === sendOpen;
+      if (current) { this._muxSendOpen = null; this._muxForget = null; }
+      for (const timer of retries.values()) clearTimeout(timer);
+      retries.clear();
+      if (!snapshotSession && !sig.aborted && authEpoch === this._authEpoch
+          && (current || !this._muxSendOpen)) this.invalidateAuth();
       enqueue({ kind: 'end' });
     };
     const sendOpen = (sessionId) => {
-      if (ended || !socketOpen || sessionToStream.has(sessionId) || followed.has(sessionId)) return;
+      if (ended || sig.aborted || !socketOpen || sessionToStream.has(sessionId) || followed.has(sessionId)) return;
+      clearTimeout(retries.get(sessionId));
+      retries.delete(sessionId);
       const streamId = randomUUID();
+      if (!subscriptions.has(sessionId)) subscriptions.set(sessionId, Symbol());
       streamToSession.set(streamId, sessionId);
       sessionToStream.set(sessionId, streamId);
       followed.add(sessionId);
@@ -1063,6 +1137,7 @@ export class NodeApiClient extends AbstractApiClient {
         return;
       }
       this._muxSendOpen = sendOpen;
+      this._muxForget = forget;
       // 重放**全部**期望 follow（跨重连保留），而不只是本次连接排队的那些。
       // 少了这一步，DSH 一重启，所有已存在的 QQ 会话就会静默失联。
       for (const sid of this._desiredFollows) sendOpen(sid);
@@ -1070,6 +1145,7 @@ export class NodeApiClient extends AbstractApiClient {
       if (!ended) onOpen?.();
     };
     const handleMessage = (event) => {
+      if (ended || sig.aborted) return;
       let msg;
       try {
         if (typeof event.data !== 'string') throw new Error('binary frame');
@@ -1083,6 +1159,7 @@ export class NodeApiClient extends AbstractApiClient {
       const sessionId = streamToSession.get(msg.streamId);
       const isEventStream = msg.streamId === eventStreamId;
       if (msg.type === 'item') {
+        if (sessionId) attempts.delete(sessionId);
         if (isEventStream && msg.value) {
           const value = msg.value;
           if (value.type === 'ready') {
@@ -1152,21 +1229,7 @@ export class NodeApiClient extends AbstractApiClient {
           // 仅清掉 id 会让提问/审批通道永久失联；结束 mux 由桥接重连并重开。
           endStream();
         } else if (sessionId) {
-          sessionToStream.delete(sessionId);
-          streamToSession.delete(msg.streamId);
-          followed.delete(sessionId);
-          // DSH 正常结束了单条会话流（follow 被回收 / 会话被归档 / 服务端空闲清理）。
-          // 旧代码在这里什么都不做：不重订阅、不打日志，而重放只在 socket 'open' 时发生，
-          // 于是这个会话**永久失联**且毫无提示。更糟的是若它断在回合中间，
-          // collectors/v2TurnStartAt 会一直留着 → isConversationBusyV2 永远为真 →
-          // 该群所有唤醒都被塞进 pendingWakeReasons，群彻底哑掉且没有租约能救。
-          // 这里主动重开一次订阅；仍然想订阅的会话才重开（forget 过的就让它走）。
-          if (this._desiredFollows.has(sessionId)) {
-            console.error(`[dsh-client] session/follow 已被服务端结束，重新订阅：${sessionId}`);
-            setTimeout(() => {
-              if (!ended && this._desiredFollows.has(sessionId)) sendOpen(sessionId);
-            }, 2000);
-          }
+          reopen(sessionId, msg.streamId, { code: 'session/follow-ended' });
         }
       } else if (msg.type === 'error') {
         if (snapshotSession && sessionId === snapshotSession) return endStream();
@@ -1176,16 +1239,10 @@ export class NodeApiClient extends AbstractApiClient {
           eventClientId = null;
           endStream();
         } else if (sessionId) {
-          sessionToStream.delete(sessionId);
-          streamToSession.delete(msg.streamId);
-          followed.delete(sessionId);
-          // 只有已不存在的会话才永久取消订阅；临时服务错误必须在重连后重试。
-          if (msg.error?.code === 'session/not-found') this._desiredFollows.delete(sessionId);
-          enqueue({
-            kind: 'frame',
-            envelope: { rpcId: msg.streamId, payload: { type: 'stream/error', error: msg.error } }
-          });
-          if (msg.error?.code !== 'session/not-found') endStream();
+          // A failed seat cannot disconnect all other followed conversations.
+          // Only a shared transport/auth failure requires a full reconnect.
+          if (msg.error?.code === 'unauthorized' || msg.error?.status === 401) endStream();
+          else reopen(sessionId, msg.streamId, msg.error ?? { code: 'session/follow-failed' });
         }
       }
     };
@@ -1205,13 +1262,17 @@ export class NodeApiClient extends AbstractApiClient {
       while (true) {
         while (inbox.length > 0) {
           const item = inbox.shift();
-          if (item.kind === 'end') return;
+          if (item.kind === 'end' || sig.aborted) return;
+          // The owner may have retired this follow while the consumer was
+          // processing an earlier frame from the same socket.
+          const payload = item.envelope.payload;
+          if (item.subscription && subscriptions.get(payload.sessionId) !== item.subscription) continue;
           yield item.envelope;
         }
         await new Promise((resolve) => { wake = resolve; });
       }
     } finally {
-      if (this._muxSendOpen === sendOpen) this._muxSendOpen = null;
+      if (this._muxSendOpen === sendOpen) { this._muxSendOpen = null; this._muxForget = null; }
       sig.removeEventListener('abort', handleAbort);
       socket.removeEventListener('open', handleOpen);
       socket.removeEventListener('message', handleMessage);

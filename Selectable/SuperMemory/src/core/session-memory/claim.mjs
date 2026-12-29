@@ -319,6 +319,17 @@ export function openChannel(inbox,{admin,actors,allow,onClaim=()=>{},batchSize=3
       return {success:true,status:'WITHDRAWN'}
     })
   }
+  // Host-only roster cleanup. The applicant may already have lost its
+  // permission to call withdraw. Never change an active owner or a newer
+  // reservation if either edge changed before this transaction.
+  function cancelDeparted(actor,pendingId){
+    return controlTx(s=>{
+      if(!gate.current())throw Error('STALE_HANDOFF')
+      if(!pendingId||s.pendingId!==pendingId||s.pending!==actor)return false
+      clearPending(s)
+      return true
+    })
+  }
   // The trusted host can cancel reservations without impersonating an
   // applicant. An in-flight reply still has to reconcile before a handoff.
   function returnToOwner(){
@@ -815,7 +826,7 @@ export function openChannel(inbox,{admin,actors,allow,onClaim=()=>{},batchSize=3
     ids.add(assertSid(next))
     if(admin===previous)admin=next
   }
-  return Object.freeze({key,owner,roster,observeBasic,writeBasicSpecial,basicBoundary,supplement:cycle.supplement,freeze,resume,recover,interrupted,modelStep,readSpecial,readRecent,canRollback,dispatch,reconcile:outbox.reconcile,check,wait,beginTool,takeover,withdraw,release,returnToOwner,ingest,handoffBasic,inbound,status,reviewBinding,controlLink,close,
+  return Object.freeze({key,owner,roster,observeBasic,writeBasicSpecial,basicBoundary,supplement:cycle.supplement,freeze,resume,recover,interrupted,modelStep,readSpecial,readRecent,canRollback,dispatch,reconcile:outbox.reconcile,check,wait,beginTool,takeover,withdraw,cancelDeparted,release,returnToOwner,ingest,handoffBasic,inbound,status,reviewBinding,controlLink,close,
       current:()=>!closed&&gate.current(),inFlight:()=>outbox.busy,
       canRestoreOwner:()=>permitted(owner,'check')&&permitted(owner,'restore'),
       synchronize:cycle.synchronize,syncDue:cycle.due,resetSync:cycle.resetSync,permitsLegacy:()=>false})

@@ -299,16 +299,20 @@ function createHost(options,offline) {
       },
       releaseDeparted(nextKeys){
         const kept=new Set(nextKeys.map(k=>byKey.get(k)?.channel.owner).filter(Boolean))
+        // A busy target keeps its claim until reconciliation. Other targets
+        // must still be returned even when they occur later in roster order.
+        let deferred=false
         for(const {channel} of byKey.values()){
           const {actor,pending}=channel.controlLink()
           const removed=!kept.has(channel.owner)||channel.key===nextKeys[0]
           if(removed||actor!==channel.owner&&!kept.has(actor)){
-            if((actor!==channel.owner||pending)&&channel.returnToOwner().deferred)throw Error('HOST_WORK_CONFLICT')
+            if((actor!==channel.owner||pending)&&channel.returnToOwner().deferred)deferred=true
           }else if(pending&&!kept.has(pending)){
             // A departing applicant cannot cancel the current controller.
-            if(!channel.withdraw(pending,channel.status(pending).pendingId).success)throw Error('HOST_WORK_CONFLICT')
+            if(!channel.cancelDeparted(pending,channel.status(pending).pendingId))deferred=true
           }
         }
+        if(deferred)throw Error('HOST_WORK_CONFLICT')
       },
       releaseAllTakeovers(){
         let released=0, withdrawn=0, blocked=0, deferred=0

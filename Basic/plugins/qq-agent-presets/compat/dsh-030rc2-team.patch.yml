@@ -1,4 +1,4 @@
-# Windows Desktop DSH 0.3.0-rc.2 only; not a generic bundle patch.
+# Selected for compatible Desktop and Web builds by scripts/dsh-021-team-patch.mjs.
 - id: tool-agent-team
   disabled: true
 - insert:

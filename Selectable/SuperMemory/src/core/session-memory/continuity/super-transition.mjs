@@ -158,9 +158,15 @@ export async function prepareSession({root,binding,bot,admin,settings:custom,rep
         return response===true
       }})
   }
+  // The host and the special-memory registry bind the actual store object
+  // when startup exceeds its grace period. A later pause must validate the
+  // inbox again without replacing that live binding with a second handle.
+  let heldStore
   function pause(reason){
     guard()
-    store=holding.open(state?.held===true||holding.present()).store
+    const verified=holding.open(state?.held===true||holding.present()).store
+    heldStore??=verified
+    store=heldStore
     const alert=reason==='CONFLICT'?state?.alert??'pending':undefined
     save({...state,held:true,...(alert?{alert}:{})})
     if(reason!=='INITIALIZING')report('paused',reason)

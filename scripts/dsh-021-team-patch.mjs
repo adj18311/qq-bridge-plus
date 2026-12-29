@@ -86,8 +86,8 @@ function envEnabled(env, name) {
 // Version enables a candidate adapter, not deployment. The ASAR package and
 // plugin file are checked separately before any profile change.
 // Keep the existing managed ID / filter filename on upgrades. The official
-// rc.2, rc.3 and rc.5 Team entries have the same API. Never infer a range.
-const RC_TEAM = /^0\.3\.0-rc\.?[235]$/;
+// Exact releases with the same Team API. The host, CLI and Team package must still match.
+const RC_TEAM = /^(?:0\.3\.0-rc\.?[235]|0\.4\.0-rc\.?1)$/;
 const LEGACY_PACKAGE = '@deepseek-ai/dsh-experimental-tool-agent-team';
 const RC2_PACKAGE = '@deepseek-ai/dsh-tool-agent-team';
 const BLOCKED = (reason) => ({ deploy: false, blocked: true, forced: false, reason });

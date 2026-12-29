@@ -285,6 +285,7 @@ export async function applyQzoneNativeTools(ctx, { dispatch, defineTool, diagnos
 // Match engines.dsh and the dsh-tools peer resolved by the host loader.
 const SUPPORTED_030_RELEASES = new Set(['rc.2', 'rc.3', 'rc.5']);
 function supportsToolsVersion(version) {
+  if (version === '0.4.0-rc.1') return true;
   if (typeof version !== 'string' || version.length > 256) return false;
   const parsed = /^0\.(2|3)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
   if (!parsed) return false;

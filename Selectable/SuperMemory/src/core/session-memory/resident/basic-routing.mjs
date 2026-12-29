@@ -13,7 +13,7 @@ const ownerSendHint='仅当本轮 QQ 管理员私聊明确要求向你直接接�
 // destination is a request-local, send-only grant for a directly held group.
 export function openBasicRoutes({host,keys,transfers,service,ready,directed,local,review,log,confirm,adminPrivate}) {
   const native=service.native
-  const dispatches=new Map(),waiting=new Set(),wakes=new Map(),last=new Map()
+  const dispatches=new Map(),waiting=new Map(),wakes=new Map(),last=new Map()
   const requests=new AsyncLocalStorage()
   const run=fn=>requests.run({},fn)
   // Chains remain direct. When the home chat is itself taken, its Desktop
@@ -32,8 +32,17 @@ export function openBasicRoutes({host,keys,transfers,service,ready,directed,loca
   const faults=new Set()
   function status(home,key) {
     try{
-      if(!attached(home,key)||local(home)||!ready(home)||key!==home&&!ready(key))return
-      const s=host.status(key)
+      const eligible=()=>attached(home,key)&&!local(home)&&ready(home)&&(key===home||ready(key))
+      if(!eligible())return
+      let s
+      try{s=host.status(key)}catch(error){
+        // A single store lock collision can hide a live dispatch. Re-read only
+        // the status, with fresh eligibility checks. Never retry a send or
+        // accept cached ownership, a corrupt checkpoint or a persistent lock.
+        const transient=error?.message==='MEMORY_BUSY'||['MEMORY_BUSY','EPERM','EACCES','EBUSY'].includes(error?.code)
+        if(!transient||!eligible()||!native.valid(home,key))throw error
+        s=host.status(key)
+      }
       faults.delete(key)
       if(s.actor===host.owner(home)&&s.ready&&!s.frozen&&!s.busy&&!s.queued&&!s.inbound?.held&&
          s.inbound?.phase!=='UNRECORDED')return s
@@ -96,6 +105,7 @@ export function openBasicRoutes({host,keys,transfers,service,ready,directed,loca
     }
   }
   function reset(key){
+    waiting.delete(key)
     for(const [home,r] of dispatches)if(home===key||r.key===key)dispatches.delete(home)
     last.delete(key)
     faults.delete(key)
@@ -231,11 +241,15 @@ export function openBasicRoutes({host,keys,transfers,service,ready,directed,loca
   // Entering a regular messages wait is a handling boundary. A short reply
   // wait never switches chats, commits a round or satisfies a sleep window.
   async function wait(home,request) {
-    const {start,timeoutMs,minNew,aborted,sleep,quietFor}=request
+    const {start,timeoutMs,minNew,sleep,quietFor}=request
     if(waiting.has(home)||!controls(home)||local(home))return
     const previous=dispatches.get(home)
     const anchor=previous?.key??home
-    waiting.add(home)
+    // A terminal frame can free this seat while the old HTTP poll is
+    // still asleep. Its finally block must never erase its successor.
+    const ticket=Symbol()
+    waiting.set(home,ticket)
+    const aborted=()=>waiting.get(home)!==ticket||request.aborted()
     try {
       if(previous?.current())native.settle(anchor)
       if(previous&&anchor!==home)host.basicBoundary(anchor)
@@ -289,7 +303,7 @@ export function openBasicRoutes({host,keys,transfers,service,ready,directed,loca
         }
         await sleep(Math.min(100,Math.max(1,deadline-now>0?deadline-now:100)))
       }
-    }finally{waiting.delete(home)}
+    }finally{if(waiting.get(home)===ticket)waiting.delete(home)}
   }
   return Object.freeze({managed,controls,taken:key=>transfers.has(key),canArm,active,busy,changed,reset,end,postpone,restoreWake,pump,run,authorize,
     ownerSendHint,returnHint,sendGuard,approve,wait,routeFor:key=>dispatches.get(homeOf(key))?.key===key?dispatches.get(homeOf(key)):undefined})

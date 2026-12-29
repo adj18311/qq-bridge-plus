@@ -226,7 +226,7 @@ export async function prepareProject(options,bridge,expected,before){
             const timedOut=error?.message==='DESKTOP_TIMEOUT'||error?.message==='SUPER_DESKTOP_TIMEOUT'
             // Try a briefly unavailable transport again, while preserving
             // the earlier bound for a stalled selection or snapshot.
-            if(!sawBusy&&(timedOut||attempt>=4))throw error
+            if(!sawBusy&&(!transient||timedOut||attempt>=4))throw error
             if(sawBusy)waitingIdle.set(key,probe)
           }
           if(ticket){

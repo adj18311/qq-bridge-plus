@@ -3,9 +3,9 @@ Basic,Basic/plugins/qzone-safe/approval-ipc-client.mjs,89bf976f792841b6bdc9135e6
 Basic,Basic/plugins/qzone-safe/cordis.patch.yml,1c9ebf8ab249ca30df2dbdb9b53f43027c4857341491ca7df93506b089e0e652,present,1
 Basic,Basic/plugins/qzone-safe/host-assembly.mjs,0306679e0c77537775d1d20ba9f3c37f30764e447263a960a02d78897b194860,present,1
 Basic,Basic/plugins/qzone-safe/index.mjs,61da8f0e8c27b08e9adb1241dc6795cb5491a55278900af15b28a8ed330edaaa,present,1
-Basic,Basic/plugins/qzone-safe/native-tool.mjs,abf75a338443cd81671bc4af81d28041622bb95631679f58c1d027cae2c93a7a,present,1
+Basic,Basic/plugins/qzone-safe/native-tool.mjs,291382e3b2c9c4b19b853a934cb146b9b7eb377a504ab0c68e21d2e032ddded9,present,1
 Basic,Basic/plugins/qzone-safe/onebot-via-bridge.mjs,4f60fd29a223ba4d18320f3d86c42005c4a0ec355ecdf39e06066bc1eb3aa9a2,present,1
-Basic,Basic/plugins/qzone-safe/package.json,b4d94eecf99dc260f4bdcd0ff8e8e70927ef407cfa8cbb4a7b34d71de35df214,present,1
+Basic,Basic/plugins/qzone-safe/package.json,d70645222238f9b0706cee94689acdee90b0c10d104ef936973dc400819dcfee,present,1
 Basic,Basic/plugins/qzone-safe/plugin-host-runtime.mjs,c5847ba7a25afba66773915c59d68ba2a7927e9ec40d7878672374d292f4d57e,present,1
 Basic,Basic/plugins/qzone-safe/post-images.mjs,02f5abf7e70f0158afe4c6c07a93ae799c3a6474d6d5e3218c0cd41d5c85b939,present,1
 Basic,Basic/plugins/qzone-safe/prestep-adapter.mjs,0d7877a93226755e2ca476af8f1d08af86d40ae846fab2c55aaf6d6def7c0c54,present,1

@@ -1,4 +1,4 @@
-// Windows DSH 0.3.0-rc.2 only. The legacy experimental adapter remains separate.
+// Native Team adapter for the Desktop and Web builds allowed by scripts/dsh-021-team-patch.mjs.
 import z from '@deepseek-ai/schemastery';
 import { qqFilteredRc2TeamContext } from './qq-team-tools-context.mjs';
 

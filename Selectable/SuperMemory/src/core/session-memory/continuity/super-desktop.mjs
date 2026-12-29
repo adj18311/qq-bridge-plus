@@ -86,8 +86,10 @@ export function deferDesktop(options,settings,compose,features=[]){
         // without invoking a stale-session retirement as a side effect.
         const actual=await (bridge.confirmBound??bridge.ensure)(key,signal)
         check(actual===sid&&current()&&!signal.aborted)
-        const result=await boot.check(sid,signal,recover?key:undefined)
+        let idleTurn
+        const result=await boot.check(sid,signal,recover?key:undefined,turn=>{idleTurn=turn})
         check(current()&&!signal.aborted)
+        bridge.basic?.confirmedIdle?.(key,sid,idleTurn)
         return result
       }
       async function checkCandidate({key,previous,next,signal}){

@@ -83,8 +83,11 @@ export function openPeopleRegistry(store,options){
   let last=0
   function time(){
     const at=sync(now())
-    check(natural(at)&&at>=last)
-    return last=at
+    // Wall clocks can move backwards during NTP correction, VM resume or
+    // daylight-independent system repairs. Keep policy time monotonic so a
+    // transient clock rollback cannot stop an otherwise healthy session.
+    check(natural(at))
+    return last=Math.max(last,at)
   }
   function authorize(operation,actor,before,record,authorityVersion){
     const expires=operation!=='withdraw'

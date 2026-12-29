@@ -8,7 +8,7 @@
 //   2. 在 DSH profile 的 cordis.patch.yml 中挂载三个 MCP server：
 //      mcp-snowluma / mcp-snowluma-host / mcp-web-search-safe
 //   3. 在 profile package.json 中注册两个 bundle：qq-mode-console、qq-agent-presets
-//   4. 根据 Desktop / Web 的宿主版本部署 Team 适配（含 0.3.0-rc.2、rc.3、rc.5；
+//   4. 根据 Desktop / Web 的宿主版本部署 Team 适配（含 0.3.0-rc.2、rc.3、rc.5 和 0.4.0-rc.1，
 //      未知版本、缺包和非管理配置冲突时在写入前停止）
 //
 // 用法：

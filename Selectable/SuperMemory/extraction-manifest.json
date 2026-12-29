@@ -3,9 +3,9 @@
   "sourceRoot": "../..",
   "extractedRoot": ".",
   "extractedUtc": "2026-12-21T11:02:58.9892416Z",
-  "generatedUtc": "2026-12-27T08:26:34.190Z",
+  "generatedUtc": "2026-12-28T13:11:55.590Z",
   "sourceFiles": 100,
-  "sourceBytes": 891869,
+  "sourceBytes": 897521,
   "copiedFiles": [
     {
       "path": "src/core/role-inject.mjs",
@@ -29,8 +29,8 @@
     },
     {
       "path": "src/core/session-memory/claim.mjs",
-      "sha256": "a6bc5595207583d6fb89ab12636fbdbade600e75f0a61e3428ac7188cbcf5542",
-      "bytes": 39195
+      "sha256": "bd7f3248500d3906a90c770fddf2b82b3d7693eaf476d3d4da33044854921eac",
+      "bytes": 39672
     },
     {
       "path": "src/core/session-memory/config.mjs",
@@ -89,8 +89,8 @@
     },
     {
       "path": "src/core/session-memory/continuity/desktop.mjs",
-      "sha256": "63d10e08cf8e0a188808219b3ad9a92562f2327388d1212478cd77aff004ac85",
-      "bytes": 33163
+      "sha256": "5b9985c3d6b7839194c39db5d166282c168f7fb2cbbe6f311b7eca792e16d641",
+      "bytes": 33278
     },
     {
       "path": "src/core/session-memory/continuity/faults.mjs",
@@ -144,8 +144,8 @@
     },
     {
       "path": "src/core/session-memory/continuity/people.mjs",
-      "sha256": "d8c7086447c733134b33281203bc18ca43159b2976375929fd787c05d70c89dd",
-      "bytes": 6655
+      "sha256": "353e0e0766e18186894059b338af8fe430be03db9edc4493e3e733cd32c07bd1",
+      "bytes": 6884
     },
     {
       "path": "src/core/session-memory/continuity/personality-audit.mjs",
@@ -194,8 +194,8 @@
     },
     {
       "path": "src/core/session-memory/continuity/super-desktop.mjs",
-      "sha256": "e13c359739885ba114f9d7ed09305ff41b20618c3a08c6d68ff8263e5a050502",
-      "bytes": 7345
+      "sha256": "e9d3485508834b40d149bbbeea713dd16aebcebde9debfae584318d0145c8289",
+      "bytes": 7444
     },
     {
       "path": "src/core/session-memory/continuity/super-files.mjs",
@@ -224,13 +224,13 @@
     },
     {
       "path": "src/core/session-memory/continuity/super-start.mjs",
-      "sha256": "7819de8dd91906a7646386863807abafcba4337c1e3e470b2e0d9318a95fc2aa",
-      "bytes": 21295
+      "sha256": "c9e2693af1bf67ae996af36be5fa5d92e7df59bca502393297ea0302d2e2f7ed",
+      "bytes": 21307
     },
     {
       "path": "src/core/session-memory/continuity/super-transition.mjs",
-      "sha256": "1a1b18df0777d559a17afac9014858226bf49e0fa3e64218c7c74d31a97754ff",
-      "bytes": 13844
+      "sha256": "9df195ded066a091a5ac8e218e947ef47c70af32421fda86c2937d504772bea7",
+      "bytes": 14140
     },
     {
       "path": "src/core/session-memory/cycle.mjs",
@@ -264,8 +264,8 @@
     },
     {
       "path": "src/core/session-memory/host.mjs",
-      "sha256": "afce55bbb7886fb0c848fb7ff8d1d7d437e9a47ea482516c463fb0e634f28de4",
-      "bytes": 21877
+      "sha256": "1b42bd45039bf7ef5218f49b491ffa54ef9e0675a660239e113a94a8b320af58",
+      "bytes": 22071
     },
     {
       "path": "src/core/session-memory/inbound-transport.mjs",
@@ -384,13 +384,13 @@
     },
     {
       "path": "src/core/session-memory/resident/basic-companion.mjs",
-      "sha256": "3336d115f5dd262722511727b19785743d2fd928961864eba734e8cef31d6579",
-      "bytes": 22935
+      "sha256": "f87899f0567e8d7a26bafd210efa9cfe6ac537e2b9a9b19cf1a80faf895ff008",
+      "bytes": 24887
     },
     {
       "path": "src/core/session-memory/resident/basic-routing.mjs",
-      "sha256": "ace444a35dd2e6325b0b57c44cdbeb690ed6c4a4ef35cf64450a165433f016f8",
-      "bytes": 15187
+      "sha256": "523f84eca06cbc0093f2a65a80b22627bc5bf97ee8feb2e7206bc4fdaeb76ec7",
+      "bytes": 15997
     },
     {
       "path": "src/core/session-memory/resident/control.mjs",
@@ -409,8 +409,8 @@
     },
     {
       "path": "src/core/session-memory/resident/launch.mjs",
-      "sha256": "c338c733aa4471f351167643695d784ede349cf117afe39d47511efcde3716d5",
-      "bytes": 17160
+      "sha256": "1cf2d882735aac966154cc629c51766754c9bed18612f1d8060042fb403e89cf",
+      "bytes": 18433
     },
     {
       "path": "src/core/session-memory/resident/lease.mjs",
@@ -464,8 +464,8 @@
     },
     {
       "path": "src/core/session-memory/runtime.mjs",
-      "sha256": "10da157091a6424c32135dd7d5d96526329ccc8f9a3c146de1d1ac7a780f4d90",
-      "bytes": 41197
+      "sha256": "53d85d6183ed0142476ae84cd24ffadbfad23085b0ac291e254f06d0d4b0b5ff",
+      "bytes": 41392
     },
     {
       "path": "src/core/session-memory/special.mjs",
