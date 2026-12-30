@@ -46,6 +46,17 @@ import { createQuotaNoticeRuntime } from './quota-notice-runtime.js';
 import { looksLikeUnfinished } from './v2-wait.js';
 import { compactModelMessage } from './qq-model-view.js';
 import { safeFetchBuffer, looksLikeImageBuffer } from './safe-fetch.js';
+import { synthesizeToFile } from './voice-tts.js';
+import {
+  readVolcanoConfig,
+  updateVolcanoConfig,
+  createVoiceUsageStore,
+  normalizeVoiceTrigger,
+  checkVoiceTriggerAllowed,
+  listCloudVoices,
+  upsertCloudVoice,
+  normalizeVoiceProfiles
+} from '../../Selectable/Voice/voice-admin.mjs';
 // 喂模型前的媒体归一化。只在三个「喂模型」出口调用（resolveMediaList / fetchMediaData /
 // /api/socialV2/sticker-image）；收藏链（collectStickerV2 → add_custom_face）一律用原始字节。
 import { MEDIA_DEFAULTS, normalizeImageForModel } from './media-normalize.js';
@@ -11762,6 +11773,280 @@ async function main() {
           }
           return;
         }
+        // ── 语音 / 实时 TTS 控制台专栏 API ───────────────────────────────────
+        const voiceUsageStore = createVoiceUsageStore(STATE_DIR);
+        const currentPricePerKChar = () => {
+          const n = Number(cfg.socialV2?.voice?.cloud?.pricePerKChar);
+          return Number.isFinite(n) && n >= 0 ? n : 0;
+        };
+        if (req.method === 'GET' && url.pathname === '/api/voice/tts/status') {
+          if (!isConsoleAdminRequestV2(req)) { sendJson({ ok: false, error: '仅控制台可用' }, 403); return; }
+          const v = voiceCfg();
+          const tts = cfg.socialV2?.voice?.tts || {};
+          const route = tts.route === 'local' ? 'local' : 'cloud';
+          const cloudUrl = String(tts.endpoints?.cloud || 'http://127.0.0.1:8767');
+          const localUrl = String(tts.endpoints?.local || 'http://127.0.0.1:8765');
+          const serviceDir = String(tts.serviceDir || process.env.QQ_BRIDGE_VOICE_CLOUD_DIR || '').trim();
+          const probePort = async (baseUrl) => {
+            try {
+              const r = await fetch(baseUrl, { signal: AbortSignal.timeout(1200) });
+              return r.status > 0;
+            } catch {
+              return false;
+            }
+          };
+          const [cloudOnline, localOnline] = await Promise.all([probePort(cloudUrl), probePort(localUrl)]);
+          sendJson({
+            ok: true,
+            enabled: v.enabled === true,
+            sendVoiceTool: cfg.socialV2?.tools?.sendVoice !== false,
+            ownerQQ: cfg.ownerQQ ? String(cfg.ownerQQ) : '',
+            defaultTarget: cfg.ownerQQ ? `private:${cfg.ownerQQ}` : '',
+            defaultVolume: v.defaultVolume,
+            maxPerMinute: v.maxPerMinute,
+            maxPerHour: v.maxPerHour,
+            ffmpegPath: v.ffmpegPath || '',
+            pricePerKChar: currentPricePerKChar(),
+            trigger: normalizeVoiceTrigger(cfg.socialV2?.voice?.trigger),
+            volcano: readVolcanoConfig(serviceDir),
+            voices: listCloudVoices(serviceDir),
+            voiceProfiles: normalizeVoiceProfiles(cfg.socialV2?.voice?.profiles),
+            usage: voiceUsageStore.read(currentPricePerKChar()),
+            tts: {
+              enabled: tts.enabled !== false,
+              route,
+              voice: String(tts.voice || ''),
+              timeoutMs: Number(tts.timeoutMs) || 60000,
+              serviceDir,
+              cloudUrl,
+              localUrl,
+              cloudOnline,
+              localOnline
+            }
+          });
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/voice/tts/config') {
+          if (!isConsoleAdminRequestV2(req)) { sendJson({ ok: false, error: '仅控制台可用' }, 403); return; }
+          const body = await readBody();
+          const disk = readJsonSafe(CONFIG_FILE, {});
+          disk.socialV2 = disk.socialV2 || {};
+          disk.socialV2.tools = disk.socialV2.tools || {};
+          disk.socialV2.voice = disk.socialV2.voice || {};
+          disk.socialV2.voice.tts = disk.socialV2.voice.tts || { enabled: true, route: 'cloud', timeoutMs: 60000, endpoints: { local: 'http://127.0.0.1:8765', cloud: 'http://127.0.0.1:8767' } };
+          disk.socialV2.voice.tts.endpoints = disk.socialV2.voice.tts.endpoints || {};
+          disk.socialV2.voice.cloud = disk.socialV2.voice.cloud || {};
+
+          if (typeof body.enabled === 'boolean') {
+            disk.socialV2.voice.enabled = body.enabled;
+            cfg.socialV2.voice.enabled = body.enabled;
+          }
+          if (typeof body.sendVoiceTool === 'boolean') {
+            disk.socialV2.tools.sendVoice = body.sendVoiceTool;
+            cfg.socialV2.tools.sendVoice = body.sendVoiceTool;
+          }
+          if (body.route === 'cloud' || body.route === 'local') {
+            disk.socialV2.voice.tts.route = body.route;
+          }
+          if (typeof body.serviceDir === 'string') {
+            disk.socialV2.voice.tts.serviceDir = body.serviceDir.trim();
+          }
+          if (typeof body.cloudUrl === 'string' && body.cloudUrl.trim()) {
+            disk.socialV2.voice.tts.endpoints.cloud = body.cloudUrl.trim();
+          }
+          if (typeof body.localUrl === 'string' && body.localUrl.trim()) {
+            disk.socialV2.voice.tts.endpoints.local = body.localUrl.trim();
+          }
+          if (Number.isFinite(Number(body.defaultVolume)) && Number(body.defaultVolume) > 0 && Number(body.defaultVolume) <= 3) {
+            disk.socialV2.voice.defaultVolume = Number(body.defaultVolume);
+            cfg.socialV2.voice.defaultVolume = Number(body.defaultVolume);
+          }
+          if (Number.isInteger(Number(body.maxPerMinute)) && Number(body.maxPerMinute) >= 1 && Number(body.maxPerMinute) <= 60) {
+            disk.socialV2.voice.maxPerMinute = Number(body.maxPerMinute);
+            cfg.socialV2.voice.maxPerMinute = Number(body.maxPerMinute);
+          }
+          if (Number.isInteger(Number(body.maxPerHour)) && Number(body.maxPerHour) >= 1 && Number(body.maxPerHour) <= 600) {
+            disk.socialV2.voice.maxPerHour = Number(body.maxPerHour);
+            cfg.socialV2.voice.maxPerHour = Number(body.maxPerHour);
+          }
+          if (body.pricePerKChar !== undefined && Number.isFinite(Number(body.pricePerKChar)) && Number(body.pricePerKChar) >= 0 && Number(body.pricePerKChar) <= 100) {
+            disk.socialV2.voice.cloud.pricePerKChar = Number(body.pricePerKChar);
+            cfg.socialV2.voice.cloud = disk.socialV2.voice.cloud;
+          }
+          if (body.trigger && typeof body.trigger === 'object') {
+            const norm = normalizeVoiceTrigger(body.trigger);
+            disk.socialV2.voice.trigger = norm;
+            cfg.socialV2.voice.trigger = norm;
+          }
+          if (typeof body.voice === 'string') {
+            disk.socialV2.voice.tts.voice = body.voice.trim();
+          }
+          if (body.voiceRate !== undefined && Number.isFinite(Number(body.voiceRate))) {
+            const clampedRate = Math.max(0.5, Math.min(2.0, Math.round(Number(body.voiceRate) * 100) / 100));
+            const targetVoiceKey = String(body.voice || disk.socialV2.voice.tts.voice || '').trim()
+              || (listCloudVoices(disk.socialV2.voice.tts.serviceDir || '')[0]?.id || 'default');
+            disk.socialV2.voice.profiles = normalizeVoiceProfiles(disk.socialV2.voice.profiles);
+            disk.socialV2.voice.profiles[targetVoiceKey] = { rate: clampedRate };
+            cfg.socialV2.voice.profiles = disk.socialV2.voice.profiles;
+          }
+          cfg.socialV2.voice.tts = disk.socialV2.voice.tts;
+          atomicWriteJson(CONFIG_FILE, disk);
+          log(`[voice] 控制台已更新语音配置：enabled=${cfg.socialV2.voice.enabled} sendVoice=${cfg.socialV2.tools.sendVoice} route=${cfg.socialV2.voice.tts.route} trigger=${cfg.socialV2.voice.trigger?.who || 'anyone'}`);
+          sendJson({ ok: true });
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/voice/tts/volcano') {
+          if (!isConsoleAdminRequestV2(req)) { sendJson({ ok: false, error: '仅控制台可用' }, 403); return; }
+          const body = await readBody();
+          const serviceDir = String(body.serviceDir || cfg.socialV2?.voice?.tts?.serviceDir || process.env.QQ_BRIDGE_VOICE_CLOUD_DIR || '').trim();
+          try {
+            if (typeof body.serviceDir === 'string' && body.serviceDir.trim()) {
+              const disk = readJsonSafe(CONFIG_FILE, {});
+              disk.socialV2 = disk.socialV2 || {};
+              disk.socialV2.voice = disk.socialV2.voice || {};
+              disk.socialV2.voice.tts = disk.socialV2.voice.tts || {};
+              disk.socialV2.voice.tts.serviceDir = body.serviceDir.trim();
+              cfg.socialV2.voice.tts = disk.socialV2.voice.tts;
+              atomicWriteJson(CONFIG_FILE, disk);
+            }
+            const updated = updateVolcanoConfig(serviceDir, {
+              appId: typeof body.appId === 'string' ? body.appId : undefined,
+              accessKey: typeof body.accessKey === 'string' ? body.accessKey : undefined,
+              resource: typeof body.resource === 'string' ? body.resource : undefined
+            });
+            log('[voice] 控制台已更新云端语音凭据（config.toml），重启服务后生效');
+            sendJson({ ok: true, volcano: updated });
+          } catch (error) {
+            sendJson({ ok: false, error: String(error?.message ?? error) }, 400);
+          }
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/voice/tts/voices') {
+          if (!isConsoleAdminRequestV2(req)) { sendJson({ ok: false, error: '仅控制台可用' }, 403); return; }
+          const body = await readBody();
+          const serviceDir = String(cfg.socialV2?.voice?.tts?.serviceDir || process.env.QQ_BRIDGE_VOICE_CLOUD_DIR || '').trim();
+          try {
+            const voices = upsertCloudVoice(serviceDir, { id: body.id, speaker: body.speaker });
+            log(`[voice] 控制台已新增/更新云端音色：${body.id}`);
+            sendJson({ ok: true, voices });
+          } catch (error) {
+            sendJson({ ok: false, error: String(error?.message ?? error) }, 400);
+          }
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/voice/tts/usage/reset') {
+          if (!isConsoleAdminRequestV2(req)) { sendJson({ ok: false, error: '仅控制台可用' }, 403); return; }
+          voiceUsageStore.resetToday();
+          log('[voice] 控制台已清零今日云端语音字数与费用统计');
+          sendJson({ ok: true, usage: voiceUsageStore.read(currentPricePerKChar()) });
+          return;
+        }
+        if (req.method === 'POST' && (url.pathname === '/api/voice/tts/start' || url.pathname === '/api/voice/tts/restart')) {
+          if (!isConsoleAdminRequestV2(req)) { sendJson({ ok: false, error: '仅控制台可用' }, 403); return; }
+          const vcDir = String(cfg.socialV2?.voice?.tts?.serviceDir || process.env.QQ_BRIDGE_VOICE_CLOUD_DIR || '').trim();
+          if (!vcDir) {
+            sendJson({ ok: false, error: '未配置云端语音服务目录（请在下方填写服务目录后保存）' }, 400);
+            return;
+          }
+          const py = path.join(vcDir, '.venv', 'Scripts', 'pythonw.exe');
+          if (!fs.existsSync(py)) {
+            sendJson({ ok: false, error: '未找到云端语音运行环境：' + py }, 404);
+            return;
+          }
+          try {
+            if (url.pathname === '/api/voice/tts/restart' && process.platform === 'win32') {
+              try {
+                execFileSync('powershell.exe', [
+                  '-NoProfile', '-Command',
+                  '$c=Get-NetTCPConnection -LocalPort 8767 -State Listen -ErrorAction SilentlyContinue; if($c){ foreach($x in $c){ Stop-Process -Id $x.OwningProcess -Force -ErrorAction SilentlyContinue } }'
+                ], { timeout: 5000, stdio: 'ignore' });
+              } catch {}
+            }
+            const child = spawn(py, ['-m', 'voxd', '--config', 'config.toml'], {
+              cwd: vcDir,
+              detached: true,
+              stdio: 'ignore',
+              windowsHide: true
+            });
+            child.unref();
+            const verb = url.pathname === '/api/voice/tts/restart' ? '重启' : '启动';
+            log(`[voice] 控制台已触发${verb}云端语音服务 (127.0.0.1:8767)`);
+            sendJson({ ok: true, message: `已后台${verb}云端语音服务，约 10 秒后就绪` });
+          } catch (error) {
+            sendJson({ ok: false, error: String(error?.message ?? error) }, 500);
+          }
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/voice/tts/preview') {
+          if (!isConsoleAdminRequestV2(req)) { sendJson({ ok: false, error: '仅控制台可用' }, 403); return; }
+          const body = await readBody();
+          const sayText = String(body.text || '').trim();
+          if (!sayText) { sendJson({ ok: false, error: '请输入要试听的文字' }, 400); return; }
+          try {
+            const ttsCfg = cfg.socialV2?.voice?.tts || {};
+            const route = (body.route === 'local' || body.route === 'cloud') ? body.route : (ttsCfg.route === 'local' ? 'local' : 'cloud');
+            const ttsBaseUrl = String(ttsCfg.endpoints?.[route] || (route === 'local' ? 'http://127.0.0.1:8765' : 'http://127.0.0.1:8767'));
+            const activeVoice = String(body.voice || ttsCfg.voice || '').trim();
+            const profiles = normalizeVoiceProfiles(cfg.socialV2?.voice?.profiles);
+            const rateKey = activeVoice || (listCloudVoices(ttsCfg.serviceDir || '')[0]?.id || 'default');
+            const voiceRate = profiles[rateKey]?.rate ?? 1.0;
+            const synth = await synthesizeToFile({
+              text: sayText,
+              voice: activeVoice,
+              style: Math.abs(voiceRate - 1.0) > 0.01 ? { rate: voiceRate } : null,
+              baseUrl: ttsBaseUrl,
+              timeoutMs: Number(ttsCfg.timeoutMs) || 60000,
+              outDir: path.join(STATE_DIR, 'voice-tts')
+            });
+            voiceUsageStore.record({ text: sayText, cached: synth.cached === true, route, pricePerKChar: currentPricePerKChar() });
+            const key = path.basename(synth.path, '.wav');
+            sendJson({
+              ok: true,
+              key,
+              durationMs: synth.durationMs || 0,
+              cached: synth.cached === true
+            });
+          } catch (error) {
+            sendJson({ ok: false, error: `语音合成失败：${error?.message ?? error}` }, 502);
+          }
+          return;
+        }
+        if (req.method === 'GET' && url.pathname.startsWith('/api/voice/tts/audio/')) {
+          const rawName = url.pathname.slice('/api/voice/tts/audio/'.length);
+          const m = /^([a-f0-9]{16,64})\.wav$/i.exec(rawName);
+          if (!m) { sendJson({ ok: false, error: '无效的音频标识' }, 400); return; }
+          const filePath = path.join(STATE_DIR, 'voice-tts', `${m[1]}.wav`);
+          if (!fs.existsSync(filePath)) { sendJson({ ok: false, error: '音频不存在或已清理' }, 404); return; }
+          const buf = fs.readFileSync(filePath);
+          const range = req.headers.range;
+          if (range) {
+            const rm = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+            if (rm) {
+              const start = rm[1] ? Number(rm[1]) : 0;
+              const end = rm[2] ? Math.min(Number(rm[2]), buf.length - 1) : (buf.length - 1);
+              if (start >= 0 && start <= end && end < buf.length) {
+                const chunk = buf.subarray(start, end + 1);
+                res.writeHead(206, {
+                  'Content-Type': 'audio/wav',
+                  'Content-Range': `bytes ${start}-${end}/${buf.length}`,
+                  'Accept-Ranges': 'bytes',
+                  'Content-Length': String(chunk.length),
+                  'Cache-Control': 'private, max-age=3600'
+                });
+                res.end(chunk);
+                return;
+              }
+            }
+          }
+          res.writeHead(200, {
+            'Content-Type': 'audio/wav',
+            'Accept-Ranges': 'bytes',
+            'Content-Length': String(buf.length),
+            'Cache-Control': 'private, max-age=3600'
+          });
+          res.end(buf);
+          return;
+        }
         // ── 语音发送（操作者通道：CLI / 控制台，凭 consoleToken） ──────────────
         //
         // 与 /api/send/* 的 agent 通道分开：操作者可能不在任何 QQ 会话里，
@@ -11794,12 +12079,43 @@ async function main() {
             }, 403);
             return;
           }
+          const sayText = typeof body.text === 'string' ? body.text.trim() : '';
           let resolved;
-          try {
-            resolved = resolveVoicePathForOperator(body.file ?? body.path ?? '');
-          } catch (error) {
-            sendJson({ ok: false, error: error?.message ?? String(error) }, 400);
-            return;
+          if (sayText) {
+            try {
+              const ttsCfg = cfg.socialV2?.voice?.tts || {};
+              const route = (body.route === 'local' || body.route === 'cloud') ? body.route : (ttsCfg.route === 'local' ? 'local' : 'cloud');
+              const ttsBaseUrl = String(
+                ttsCfg.endpoints?.[route]
+                || ttsCfg.baseUrl
+                || (route === 'local' ? 'http://127.0.0.1:8765' : 'http://127.0.0.1:8767')
+              );
+              const activeVoice = String(body.voice || ttsCfg.voice || '').trim();
+              const profiles = normalizeVoiceProfiles(cfg.socialV2?.voice?.profiles);
+              const rateKey = activeVoice || (listCloudVoices(ttsCfg.serviceDir || '')[0]?.id || 'default');
+              const voiceRate = profiles[rateKey]?.rate ?? 1.0;
+              const synth = await synthesizeToFile({
+                text: sayText,
+                character: String(body.character || ttsCfg.character || ''),
+                voice: activeVoice,
+                style: Math.abs(voiceRate - 1.0) > 0.01 ? { rate: voiceRate } : null,
+                baseUrl: ttsBaseUrl,
+                timeoutMs: Number(ttsCfg.timeoutMs) || 60000,
+                outDir: path.join(STATE_DIR, 'voice-tts')
+              });
+              voiceUsageStore.record({ text: sayText, cached: synth.cached === true, route, pricePerKChar: currentPricePerKChar() });
+              resolved = { path: synth.path, via: `tts:${route}` };
+            } catch (error) {
+              sendJson({ ok: false, error: `语音合成失败：${error?.message ?? error}` }, 502);
+              return;
+            }
+          } else {
+            try {
+              resolved = resolveVoicePathForOperator(body.file ?? body.path ?? '');
+            } catch (error) {
+              sendJson({ ok: false, error: error?.message ?? String(error) }, 400);
+              return;
+            }
           }
           // 音量参数先校验（写错了当场告诉你，不要等到发的时候才炸）
           try {
@@ -11890,6 +12206,8 @@ async function main() {
           if (!token) { sendJson({ ok: false, error: 'reserved2 模式发送必须携带 agent token' }, 403); return; }
           if (!agentTokenOk(key, token)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
           if (!v2ToolEnabled('sendVoice')) { sendJson({ ok: false, error: '工具未启用：qq_send_voice' }, 403); return; }
+          const triggerCheck = checkVoiceTriggerAllowed({ key, trigger: cfg.socialV2?.voice?.trigger, ownerQQ: cfg.ownerQQ });
+          if (!triggerCheck.ok) { sendJson({ ok: false, error: triggerCheck.reason }, 403); return; }
           if (!v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
           if (shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return; }
           const keyMatch = /^(group|private):(\d+)$/.exec(key);
@@ -11900,16 +12218,77 @@ async function main() {
             sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
             return;
           }
-          // 只要名字（解析）不要内容（预览）：dry-run 也必须经过与真发相同的解析与校验。
-          let resolved;
-          try {
-            resolved = resolveVoicePathForV2(body.voice ?? body.file ?? '');
-          } catch (error) {
-            sendJson({ ok: false, error: error?.message ?? String(error) }, 400);
-            return;
+          const sayText = typeof body.text === 'string' ? body.text.trim() : '';
+          let resolved = null;
+          let ttsResult = null;
+          if (!sayText) {
+            // 只要名字（解析）不要内容（预览）：dry-run 也必须经过与真发相同的解析与校验。
+            try {
+              resolved = resolveVoicePathForV2(body.voice ?? body.file ?? '');
+            } catch (error) {
+              sendJson({ ok: false, error: error?.message ?? String(error) }, 400);
+              return;
+            }
           }
           try {
             voiceBudgetCheck(key, voice);
+            if (sayText) {
+              const ttsRoute = cfg.socialV2?.voice?.tts?.route === 'local' ? 'local' : 'cloud';
+              const ttsBaseUrl = String(
+                cfg.socialV2?.voice?.tts?.endpoints?.[ttsRoute]
+                || cfg.socialV2?.voice?.tts?.baseUrl
+                || (ttsRoute === 'local' ? 'http://127.0.0.1:8765' : 'http://127.0.0.1:8767')
+              );
+              const activeVoice = String(body.voice || cfg.socialV2?.voice?.tts?.voice || '').trim();
+              const profiles = normalizeVoiceProfiles(cfg.socialV2?.voice?.profiles);
+              const rateKey = activeVoice || (listCloudVoices(cfg.socialV2?.voice?.tts?.serviceDir || '')[0]?.id || 'default');
+              const voiceRate = profiles[rateKey]?.rate ?? 1.0;
+              ttsResult = await synthesizeToFile({
+                text: sayText,
+                character: String(body.character || cfg.socialV2?.voice?.tts?.character || ''),
+                voice: activeVoice,
+                style: Math.abs(voiceRate - 1.0) > 0.01 ? { rate: voiceRate } : null,
+                baseUrl: ttsBaseUrl,
+                timeoutMs: Number(cfg.socialV2?.voice?.tts?.timeoutMs) || 60000,
+                outDir: path.join(STATE_DIR, 'voice-tts')
+              });
+              voiceUsageStore.record({ text: sayText, cached: ttsResult.cached === true, route: ttsRoute, pricePerKChar: currentPricePerKChar() });
+              if (body.dryRun === true) {
+                const probe = await inspectAudio(ttsResult.path, { maxBytes: voice.maxBytes, maxSeconds: voice.maxSeconds });
+                if (!probe.ok) { sendJson({ ok: false, error: probe.error }, 400); return; }
+                sendJson({ ok: true, dryRun: true, key, file: ttsResult.path, detail: describeAudio(probe), tts: true });
+                return;
+              }
+              const sent = await sendVoiceV2(key, ttsResult.path, {
+                guard: true,
+                audit: true,
+                audio: (body.volume !== undefined || body.normalize === true || body.loudness !== undefined)
+                  ? { volume: body.volume, normalize: body.normalize === true, loudness: body.loudness }
+                  : null
+              });
+              voiceBudgetCommit(key);
+              const label = body.label ? String(body.label).slice(0, 100) : `[语音] ${sayText.slice(0, 60)}`;
+              recordVoiceSentV2(key, sent, label);
+              log(`[voice] (AI TTS) ${key} 已发送语音 (${sent.detail}, messageId=${sent.messageId ?? '?'})`);
+              appendActivity(`${key} [voice] (AI TTS) 发送语音: ${sayText.slice(0, 40)}`);
+              const verification = body.verify === false ? null : await verifyVoiceMessageSent(sent.messageId);
+              sendJson({
+                ok: true,
+                key,
+                tts: true,
+                text: sayText,
+                durationMs: ttsResult.durationMs,
+                cached: ttsResult.cached,
+                messageId: sent.messageId,
+                file: path.basename(sent.file || ttsResult.path),
+                detail: sent.detail,
+                audioProcessing: sent.audioProcessing,
+                verified: verification?.confirmed === true,
+                readback: null,
+                warnings: sent.warnings
+              });
+              return;
+            }
             if (body.dryRun === true) {
               const probe = await inspectAudio(resolved.path, { maxBytes: voice.maxBytes, maxSeconds: voice.maxSeconds });
               if (!probe.ok) { sendJson({ ok: false, error: probe.error }, 400); return; }

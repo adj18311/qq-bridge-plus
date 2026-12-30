@@ -1,0 +1,18 @@
+{
+  "id": "voice",
+  "displayName": "语音与云端TTS",
+  "version": "1.0.0",
+  "entry": "index.mjs",
+  "requires": [],
+  "requiresBase": ["http"],
+  "optional": [],
+  "console": {
+    "id": "voice",
+    "title": "语音",
+    "note": "云端TTS",
+    "icon": "声",
+    "subtitle": "云端实时语音与发声设置。",
+    "description": "管理语音总开关、AI 发语音工具、云端/本地 TTS 地址与限流，并支持一键试听与试发到 QQ。",
+    "sectionId": "section-voice"
+  }
+}

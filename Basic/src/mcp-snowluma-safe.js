@@ -1150,22 +1150,24 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.collectStic
 if (cfg.socialV2?.voice?.enabled !== false && cfg.socialV2?.tools?.sendVoice !== false) {
   server.tool(
     'qq_send_voice',
-    '在指定会话发一条 QQ 语音（把语音库里准备好的音频当语音条发出去）。voice 传 qq_list_voices 返回的 name（文件名，可带子目录），也可以直接传语音库里的文件名（不带扩展名也能匹配）。注意：① 只能发语音库（qq-bridge/audio/）里的文件，不能发任意本地路径，也不能发 URL/base64；② 受时长与频率上限约束（见 qq_list_voices 的 limits），超限会被拒绝；③ 语音是「开口说话」的强表达，别滥用，闲聊里偶尔发一条即可；④ 返回的 verified=true 表示已经用 get_msg 回读到这条消息的 record 段（语音确实落地了）—— 只有 verified=true 才能对用户说你发了语音；⑤ readback 只对「收到的」语音有意义（QQ 会转写别人的语音），自己发的语音一般拿不到转写文本，默认关闭，别依赖它。',
+    '在指定会话发一条 QQ 语音。支持两种模式：① 实时语音合成（推荐）：传 text 参数（要说的话，可带 1~2 个语气标记如 [温柔] [笑] [小声] [认真] [叹气]），桥接会调用 TTS 服务实时合成声音发出；② 语音库文件：传 voice 参数（来自 qq_list_voices 的文件名）。注意：① 语音是「开口说话」的强表达，别滥用，私聊安慰/晚安或被要求开口时偶尔发一条即可；② 返回 verified=true 才表示语音确实落地，失败则改回打字不要假装发过。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-      voice: z.string().describe('语音库里的文件名（来自 qq_list_voices 的 name，可带子目录/可省略扩展名）'),
+      text: z.string().optional().describe('推荐：要实时合成并说出口的台词文本（可带 1~2 个语气标记如 [温柔] [笑] [小声]）'),
+      voice: z.string().optional().describe('可选：语音库里的文件名（与 text 二选一）'),
       label: z.string().optional().describe('可选：写进会话记录里的说明，如「说了句晚安」'),
       verify: z.boolean().optional().describe('是否回读校验语音已落地（默认 true，建议保持开启）'),
       readback: z.boolean().optional().describe('是否额外索取 QQ 转写文本（自己发的语音通常没有，默认 false）')
     },
-    async ({ key, token, voice, label, verify, readback }) => {
+    async ({ key, token, text, voice, label, verify, readback }) => {
       try {
         const data = await agentApi('/api/socialV2/send-voice', {
           method: 'POST',
           body: JSON.stringify({
             key,
-            voice: String(voice),
+            text: text ? String(text) : '',
+            voice: voice ? String(voice) : '',
             label: label || '',
             verify: verify !== false,
             readback: readback === true,
