@@ -1,0 +1,149 @@
+﻿<section id="section-voice" data-page="voice" class="card span-all">
+      <template data-nav-icon>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" display="block" focusable="false" fill="currentColor">
+          <path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3zm5-3a1 1 0 1 0-2 0 3 3 0 1 1-6 0 1 1 0 1 0-2 0 5 5 0 0 0 4 4.9V19H9a1 1 0 1 0 0 2h6a1 1 0 1 0 0-2h-2v-3.1A5 5 0 0 0 17 11z"/>
+        </svg>
+      </template>
+      <h2 data-note="云端实时 TTS、凭据、统计与白名单">语音</h2>
+      <div class="meta"><b>云端实时合成：</b>经本机转发服务（默认 <code>127.0.0.1:8767</code>）调用火山「豆包声音复刻模型 2.0」，支持热修改开关、火山凭据、字数费用统计与按群/按人触发白名单。</div>
+
+      <details class="settings-group" open><summary>1. 引擎状态与基础开关</summary><div class="settings-content">
+        <div class="tool-log-table" id="voiceTtsStatusTable" style="margin-bottom:10px">加载中…</div>
+        <div class="row" style="margin-bottom:12px;gap:8px;flex-wrap:wrap">
+          <button id="voiceTtsRefresh" type="button" class="btn-secondary">刷新状态</button>
+          <button id="voiceTtsStartCloud" type="button">一键启动云端语音 (8767)</button>
+          <button id="voiceTtsRestartCloud" type="button" class="btn-secondary">重启云端语音 (8767)</button>
+          <span class="meta" id="voiceTtsStartMsg"></span>
+        </div>
+
+        <div class="v2-tool-list">
+          <label class="v2-tool-item"><input type="checkbox" id="voiceTtsEnabled"> <span><b>启用语音功能（socialV2.voice.enabled）</b><span class="meta">控制 AI 是否允许使用语音能力</span></span></label>
+          <label class="v2-tool-item"><input type="checkbox" id="voiceTtsSendTool"> <span><b>允许 AI 调用 qq_send_voice</b><span class="meta">允许 AI 在聊天里主动或按要求发送语音条</span></span></label>
+        </div>
+
+        <div class="row" style="margin-top:10px;gap:12px;flex-wrap:wrap">
+          <label style="flex:0 0 auto">合成路由
+            <select id="voiceTtsRoute">
+              <option value="cloud">云端语音 (8767)</option>
+              <option value="local">本地语音 (8765)</option>
+            </select>
+          </label>
+          <label style="flex:1 1 200px">云端转发地址
+            <input type="text" id="voiceTtsCloudUrl" placeholder="http://127.0.0.1:8767">
+          </label>
+          <label style="flex:1 1 200px">本地地址
+            <input type="text" id="voiceTtsLocalUrl" placeholder="http://127.0.0.1:8765">
+          </label>
+        </div>
+
+        <div class="row" style="margin-top:10px;gap:12px;flex-wrap:wrap">
+          <label style="flex:0 0 130px">默认音量增益
+            <input type="number" id="voiceTtsVolume" min="0.2" max="3" step="0.1" value="1">
+          </label>
+          <label style="flex:0 0 130px">每分钟上限
+            <input type="number" id="voiceTtsMaxPerMin" min="1" max="60" step="1" value="2">
+          </label>
+          <label style="flex:0 0 130px">每小时上限
+            <input type="number" id="voiceTtsMaxPerHour" min="1" max="600" step="1" value="10">
+          </label>
+          <label style="flex:0 0 170px">云端单价（元/千字）
+            <input type="number" id="voiceTtsPricePerK" min="0" max="100" step="0.01" value="0">
+          </label>
+        </div>
+
+        <div class="row" style="margin-top:10px;gap:12px;flex-wrap:wrap;align-items:flex-end">
+          <label style="flex:1 1 200px">当前音色（扫描 voices/ 目录，留空用默认）
+            <select id="voiceTtsVoiceSelect"><option value="">（使用服务默认音色）</option></select>
+          </label>
+          <label style="flex:0 0 190px">该音色独立语速（0.5~2.0，1.0=原速）
+            <input type="number" id="voiceTtsVoiceRate" min="0.5" max="2" step="0.05" value="1">
+          </label>
+          <span class="meta" style="flex:2 1 220px">语速按音色独立保存，且不锁死情绪（台词里的 [温柔]/[笑] 标记照常生效）。</span>
+        </div>
+
+        <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap;align-items:flex-end">
+          <label style="flex:1 1 160px">新增音色名称（英文/数字）
+            <input type="text" id="voiceNewId" placeholder="如：char-v2">
+          </label>
+          <label style="flex:1 1 220px">火山复刻 Speaker ID
+            <input type="text" id="voiceNewSpeaker" placeholder="如：S_xxxxxxxx">
+          </label>
+          <button id="voiceAddVoiceBtn" type="button" class="btn-secondary">添加音色</button>
+          <span class="meta" id="voiceAddMsg"></span>
+        </div>
+      </div></details>
+
+      <details class="settings-group" open><summary>2. 按群 / 按人语音触发白名单（仅约束 AI 发送）</summary><div class="settings-content">
+        <div class="row" style="gap:12px;flex-wrap:wrap">
+          <label style="flex:0 0 210px">允许触发范围
+            <select id="voiceTriggerWho">
+              <option value="anyone">所有人（白名单内全部会话）</option>
+              <option value="owner">仅管理员私聊</option>
+              <option value="allowlist">仅以下指定的群号 / QQ 号</option>
+            </select>
+          </label>
+          <label style="flex:1 1 240px">允许语音的群号（空格或逗号分隔）
+            <input type="text" id="voiceTriggerGroups" placeholder="例如：100001, 100002">
+          </label>
+          <label style="flex:1 1 240px">允许语音的私聊 QQ 号（空格或逗号分隔）
+            <input type="text" id="voiceTriggerMembers" placeholder="例如：100001">
+          </label>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button id="voiceTtsSave" type="button">保存基础与白名单设置</button>
+          <span class="meta" id="voiceTtsSaveMsg"></span>
+        </div>
+      </div></details>
+
+      <details class="settings-group" open><summary>3. 每日与累计云端合成字数与费用统计</summary><div class="settings-content">
+        <div class="meta" style="margin-bottom:8px">按北京时间每日自动滚日；命中本地缓存的合成不计入云端计费字数与费用。</div>
+        <div class="tool-log-table" id="voiceTtsUsageTable" style="margin-bottom:10px">加载中…</div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <button id="voiceTtsUsageReset" type="button" class="btn-secondary">清零今日统计</button>
+          <span class="meta" id="voiceTtsUsageMsg"></span>
+        </div>
+      </div></details>
+
+      <details class="settings-group" open><summary>4. 火山引擎云端凭据设置（写入 voice-cloud/config.toml）</summary><div class="settings-content">
+        <div class="meta" style="margin-bottom:8px">AccessKey 仅脱敏显示；输入框留空表示保留原密钥不变，填入新值后保存才会覆盖。修改后点「重启云端语音 (8767)」即可生效。</div>
+        <div class="row" style="gap:12px;flex-wrap:wrap">
+          <label style="flex:2 1 320px">云端语音服务目录（含 config.toml）
+            <input type="text" id="voiceVolcanoDir" placeholder="例如：C:/path/to/voice-cloud">
+          </label>
+          <label style="flex:1 1 180px">Resource ID
+            <input type="text" id="voiceVolcanoResource" placeholder="seed-icl-2.0">
+          </label>
+        </div>
+        <div class="row" style="margin-top:10px;gap:12px;flex-wrap:wrap">
+          <label style="flex:1 1 220px">火山 AppID（cloud_app_id）
+            <input type="text" id="voiceVolcanoAppId" placeholder="填写你的 AppID">
+          </label>
+          <label style="flex:1 1 260px">火山 AccessKey（<span id="voiceVolcanoKeyHint">未配置</span>）
+            <input type="password" id="voiceVolcanoAccessKey" placeholder="留空表示不修改现有密钥" autocomplete="new-password">
+          </label>
+        </div>
+        <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
+          <button id="voiceVolcanoSave" type="button">保存火山凭据</button>
+          <button id="voiceVolcanoSaveRestart" type="button" class="btn-secondary">保存并重启 8767</button>
+          <span class="meta" id="voiceVolcanoMsg"></span>
+        </div>
+      </div></details>
+
+      <details class="settings-group" open><summary>5. 语音合成试听与 QQ 实发测试</summary><div class="settings-content">
+        <div class="row" style="gap:10px;flex-wrap:wrap">
+          <label style="flex:2 1 320px">测试台词（可带 [温柔] [笑] [小声] 等语气标记）
+            <input type="text" id="voiceTtsTestText" value="你好，这是一条语音测试">
+          </label>
+          <label style="flex:1 1 190px">发送目标（如 private:QQ号 或 group:群号）
+            <input type="text" id="voiceTtsTestTarget" placeholder="private:100001">
+          </label>
+        </div>
+        <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+          <button id="voiceTtsPreviewBtn" type="button" class="btn-secondary">浏览器试听合成</button>
+          <button id="voiceTtsSendTestBtn" type="button">发送测试语音到 QQ</button>
+          <span class="meta" id="voiceTtsTestMsg"></span>
+        </div>
+        <audio id="voiceTtsPlayer" controls style="display:none;margin-top:10px;width:100%;max-width:420px"></audio>
+      </div></details>
+    </section>
+

@@ -44,6 +44,11 @@
       "id": "super-memory",
       "enabled": false,
       "entry": "SuperMemory/index.mjs"
+    },
+    {
+      "id": "voice",
+      "enabled": false,
+      "entry": "Voice/index.mjs"
     }
   ]
 }
