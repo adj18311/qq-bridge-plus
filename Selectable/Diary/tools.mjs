@@ -18,7 +18,7 @@ import { z } from 'zod';
 import { serializeModelData } from '../../shared/qq-model-view.mjs';
 
 export const DIARY_TOOL_NAMES = Object.freeze([
-  'qq_diary_read', 'qq_diary_write', 'qq_diary_edit', 'qq_diary_delete'
+  'qq_diary_read', 'qq_diary_search', 'qq_diary_write', 'qq_diary_edit', 'qq_diary_delete'
 ]);
 
 /**
@@ -68,6 +68,37 @@ export function registerDiaryTools({ registerTool, agentApi }) {
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
         return { content: [{ type: 'text', text: `读取日记失败：${error?.message ?? error}` }], isError: true };
+      }
+    }
+  );
+
+  register(
+    'qq_diary_search',
+    `按关键词搜索鱼缸日记或历史归档记忆（只读，不计入每日写入额度）。聊到过去某件事、某个人或某条旧回忆时，优先用它直接搜出相关片段和行号，比从头翻读更省上下文。which 可选 notebook（默认，含历史归档）、privy 或 both。${DIARY_PRIVACY_NOTE}`,
+    {
+      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+      query: z.string().describe('搜索关键词（多个词可用空格分隔）'),
+      which: z.enum(['notebook', 'privy', 'both']).optional().describe('搜索哪一本，默认 notebook'),
+      matchAll: z.boolean().optional().describe('是否要求同时包含所有关键词（默认 false，命中任一词即可）'),
+      limit: z.number().int().positive().optional().describe('最多返回几条匹配（默认 8，上限 20）'),
+      contextLines: z.number().int().nonnegative().optional().describe('每条匹配附带前后几行上下文（默认 1，上限 3）')
+    },
+    async ({ key, token, query, which, matchAll, limit, contextLines }) => {
+      try {
+        const payload = { key, query };
+        if (which !== undefined) payload.which = which;
+        if (matchAll !== undefined) payload.matchAll = matchAll;
+        if (limit !== undefined) payload.limit = limit;
+        if (contextLines !== undefined) payload.contextLines = contextLines;
+        const data = await agentApi('/api/socialV2/diary/search', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+          headers: { 'x-agent-token': token }
+        });
+        return { content: [{ type: 'text', text: serializeModelData(data) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `搜索日记失败：${error?.message ?? error}` }], isError: true };
       }
     }
   );

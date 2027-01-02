@@ -92,11 +92,71 @@ export function createDiaryRoutes(deps) {
 
     const diaryKey = String(body.key ?? '').trim();
     const diaryOp = url.pathname.slice(AGENT_PREFIX.length);
-    const gate = agentGate(diaryKey, req.headers['x-agent-token'], diaryOp);
+    const gate = agentGate(diaryKey, req.headers['x-agent-token'], diaryOp === 'search' ? 'read' : diaryOp);
     if (gate) { sendJson(gate.body, gate.status); return; }
 
     try {
       const store = service.buildStore();
+
+      if (url.pathname === `${AGENT_PREFIX}search`) {
+        const rawQuery = String(body.query ?? '').trim();
+        if (!rawQuery) {
+          sendJson({ ok: false, code: 'bad-query', error: 'query 不能为空' }, 400);
+          return;
+        }
+        const terms = rawQuery.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+        const matchAll = body.matchAll === true;
+        const limit = Math.max(1, Math.min(20, Number.isInteger(Number(body.limit)) ? Number(body.limit) : 8));
+        const ctxLines = Math.max(0, Math.min(3, Number.isInteger(Number(body.contextLines)) ? Number(body.contextLines) : 1));
+        const whichParam = String(body.which || 'notebook').trim();
+        const targets = whichParam === 'both' ? ['notebook', 'privy'] : [service.diaryWhichOf(whichParam)];
+
+        const hits = [];
+        let totalChars = 0;
+        const MAX_CHARS = 6000;
+        for (const targetWhich of targets) {
+          let fullText = '';
+          let offset = 0;
+          for (let pageIdx = 0; pageIdx < 64; pageIdx++) {
+            const p = store.read(targetWhich, { offset, maxLines: 500, maxBytes: 65536 });
+            if (p.text) fullText += (fullText && !fullText.endsWith('\n') ? '\n' : '') + p.text;
+            if (!p.hasMore || !p.nextOffset || p.nextOffset <= offset) break;
+            offset = p.nextOffset;
+          }
+          if (!fullText) continue;
+          const lines = fullText.split(/\r?\n/);
+          for (let i = 0; i < lines.length; i++) {
+            const lower = lines[i].toLowerCase();
+            const matched = matchAll
+              ? terms.every((t) => lower.includes(t))
+              : terms.some((t) => lower.includes(t));
+            if (!matched) continue;
+            const start = Math.max(0, i - ctxLines);
+            const end = Math.min(lines.length - 1, i + ctxLines);
+            const snippet = lines.slice(start, end + 1).join('\n').slice(0, 500);
+            if (totalChars + snippet.length > MAX_CHARS) break;
+            totalChars += snippet.length;
+            hits.push({
+              which: targetWhich,
+              line: i + 1,
+              startLine: start + 1,
+              endLine: end + 1,
+              snippet
+            });
+            if (hits.length >= limit) break;
+          }
+          if (hits.length >= limit || totalChars >= MAX_CHARS) break;
+        }
+        sendJson({
+          ok: true,
+          query: rawQuery,
+          which: whichParam,
+          count: hits.length,
+          hits
+        });
+        return;
+      }
+
       const which = service.diaryWhichOf(body.which);
 
       if (url.pathname === `${AGENT_PREFIX}read`) {
